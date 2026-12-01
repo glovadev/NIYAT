@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin-guard";
 import { connectToDatabase } from "@/lib/db/mongoose";
-import { approveEmergencyOverride, ShiprocketValidationError } from "@/lib/shiprocket";
+import { approveEmergencyOverride, resolveShiprocketHttpStatus } from "@/lib/shiprocket";
 import { apiSuccess, apiError } from "@/lib/api/response";
 import { z } from "zod";
 
@@ -40,7 +40,7 @@ export async function POST(
     });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : "Failed to approve override";
-    const status = error instanceof ShiprocketValidationError ? error.statusCode : 403;
+    const status = resolveShiprocketHttpStatus(error, 403);
     return apiError("OVERRIDE_APPROVAL_FAILED", msg, status);
   }
 }

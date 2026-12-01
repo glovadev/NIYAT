@@ -15,7 +15,24 @@ import {
   Clock,
   ShieldCheck,
   CheckCircle2,
+  Calendar,
+  ExternalLink,
+  Activity,
 } from "lucide-react";
+
+function sanitizeTrackingUrl(url: unknown): string | null {
+  if (typeof url !== "string") return null;
+  const trimmed = url.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return trimmed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 export const dynamic = "force-dynamic";
 
@@ -190,41 +207,138 @@ export default async function CustomerOrderDetailPage({
             </div>
           </div>
 
-          {/* Shipment Tracking info (if dispatched) */}
-          {order.shipment && (
-            <div className="p-5 rounded-2xl bg-niyat-ivory border border-niyat-ivory-border space-y-2 text-xs">
-              <div className="flex items-center gap-2 text-niyat-emerald font-semibold uppercase tracking-wider">
-                <Truck className="w-4 h-4 text-niyat-gold" />
-                <span>Courier Shipment Information</span>
+          {/* Shipment Tracking info */}
+          {order.shipment && (() => {
+            const courierDisplay =
+              order.shipment.courierName || order.shipment.carrier || null;
+            const awbDisplay =
+              order.shipment.awbCode || order.shipment.trackingNumber || null;
+            const resolvedTrackingUrl =
+              sanitizeTrackingUrl(order.shipment.trackingUrl) ||
+              (awbDisplay
+                ? `https://shiprocket.co/tracking/${encodeURIComponent(awbDisplay)}`
+                : null);
+            const activities = Array.isArray(order.shipment.trackingActivities)
+              ? [...order.shipment.trackingActivities].sort((a, b) => {
+                  const timeA = a.date ? new Date(a.date).getTime() : 0;
+                  const timeB = b.date ? new Date(b.date).getTime() : 0;
+                  return timeB - timeA;
+                })
+              : [];
+
+            return (
+              <div className="space-y-4">
+                {order.shipment.estimatedDeliveryDate && (
+                  <div className="p-4 rounded-2xl bg-niyat-gold/10 border border-niyat-gold/30 flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-3">
+                      <div className="w-8 h-8 rounded-full bg-niyat-gold/20 flex items-center justify-center text-niyat-gold">
+                        <Calendar className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <span className="text-[11px] uppercase tracking-wider text-niyat-gold font-semibold block">
+                          Estimated Delivery Date
+                        </span>
+                        <span className="text-sm font-semibold text-niyat-charcoal">
+                          {new Date(order.shipment.estimatedDeliveryDate).toLocaleDateString("en-IN", {
+                            weekday: "short",
+                            day: "numeric",
+                            month: "short",
+                            year: "numeric",
+                          })}
+                        </span>
+                      </div>
+                    </div>
+                    {order.shipment.currentShippingStatus && (
+                      <span className="px-3 py-1 rounded-full text-xs font-semibold bg-white text-niyat-charcoal border border-niyat-ivory-border shadow-xs">
+                        {order.shipment.currentShippingStatus}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="p-5 rounded-2xl bg-niyat-ivory border border-niyat-ivory-border space-y-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-niyat-emerald font-semibold uppercase tracking-wider">
+                      <Truck className="w-4 h-4 text-niyat-gold" />
+                      <span>Courier Shipment Information</span>
+                    </div>
+                    {order.shipment.currentShippingStatus && !order.shipment.estimatedDeliveryDate && (
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                        {order.shipment.currentShippingStatus}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                    <div>
+                      <span className="text-niyat-muted block">Courier Partner:</span>
+                      <span className="font-medium text-niyat-charcoal">
+                        {courierDisplay || "Pending Assignment"}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-niyat-muted block">AWB / Tracking Number:</span>
+                      <span className="font-mono font-medium text-niyat-charcoal">
+                        {awbDisplay || "Pending Assignment"}
+                      </span>
+                    </div>
+                    <div>
+                      {resolvedTrackingUrl && (
+                        <a
+                          href={resolvedTrackingUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 mt-1 px-4 py-1.5 rounded-lg bg-niyat-emerald text-white text-xs font-medium hover:bg-niyat-emerald-dark"
+                        >
+                          Live Carrier Tracking <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {activities.length > 0 && (
+                  <div className="p-5 rounded-2xl bg-neutral-50 border border-neutral-200 space-y-4">
+                    <div className="flex items-center gap-2 text-niyat-charcoal">
+                      <Activity className="w-4 h-4 text-niyat-emerald" />
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-niyat-charcoal">
+                        Tracking Activity Timeline ({activities.length} Checkpoints)
+                      </h4>
+                    </div>
+
+                    <div className="relative pl-6 space-y-3 before:absolute before:left-2.5 before:top-2 before:bottom-2 before:w-0.5 before:bg-niyat-ivory-border">
+                      {activities.map((act, idx) => (
+                        <div key={act.scanKey || idx} className="relative text-xs">
+                          <div
+                            className={`absolute -left-6 top-1 w-3 h-3 rounded-full border-2 ${
+                              idx === 0
+                                ? "bg-niyat-emerald border-emerald-300 ring-2 ring-emerald-100"
+                                : "bg-neutral-300 border-white"
+                            }`}
+                          />
+                          <div className="bg-white rounded-xl p-3 border border-neutral-200">
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <span className="font-semibold text-niyat-charcoal">
+                                {act.activity || act.status}
+                              </span>
+                              <span className="text-[11px] text-niyat-muted font-mono">
+                                {act.date}
+                              </span>
+                            </div>
+                            {act.location && (
+                              <p className="text-[11px] text-niyat-muted flex items-center gap-1">
+                                <MapPin className="w-3 h-3 text-niyat-gold" />
+                                {act.location}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                <div>
-                  <span className="text-niyat-muted block">Carrier:</span>
-                  <span className="font-medium text-niyat-charcoal">
-                    {order.shipment.carrier || "BlueDart Express"}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-niyat-muted block">Tracking Number:</span>
-                  <span className="font-mono font-medium text-niyat-charcoal">
-                    {order.shipment.trackingNumber || "Assigned"}
-                  </span>
-                </div>
-                <div>
-                  {order.shipment.trackingUrl && (
-                    <a
-                      href={order.shipment.trackingUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-block mt-1 px-4 py-1.5 rounded-lg bg-niyat-emerald text-white text-xs font-medium hover:bg-niyat-emerald-dark"
-                    >
-                      Carrier Portal
-                    </a>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       </div>
     </div>

@@ -68,6 +68,20 @@ export async function PATCH(
       return apiError("VALIDATION_ERROR", parsed.error.errors[0]?.message || "Invalid parcel input", 400);
     }
 
+    const existingOrder = await Order.findById(orderId);
+    if (!existingOrder) {
+      return apiError("NOT_FOUND", "Order not found", 404);
+    }
+
+    const currentState = existingOrder.shipment?.shipmentState || "IDLE";
+    if (!["IDLE", "FAILED"].includes(currentState) || existingOrder.shipment?.shiprocketOrderId) {
+      return apiError(
+        "CONFLICT",
+        `Cannot modify parcel specifications after shipment processing has started (state: ${currentState})`,
+        409
+      );
+    }
+
     const updated = await Order.findByIdAndUpdate(
       orderId,
       {

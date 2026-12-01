@@ -23,6 +23,7 @@ export interface ProcessWebhookResult {
   success: boolean;
   duplicate?: boolean;
   matched?: boolean;
+  retryable?: boolean;
   eventId: string;
   orderNumber?: string;
   newFulfillmentStatus?: string;
@@ -122,18 +123,39 @@ export async function processShiprocketWebhook(
     if (err && typeof err === "object" && "code" in err && (err as { code: number }).code === 11000) {
       const existing = await WebhookEvent.findOne({ provider: "SHIPROCKET", eventId });
       if (existing) {
-        // A. If already successfully processed or marked duplicate, return safely
-        if (existing.status === "PROCESSED" || existing.status === "DUPLICATE") {
-          safeLog("Webhook", `Duplicate webhook event already processed: ${eventId}`);
+        // A. If already successfully processed, recorded incomplete, or marked duplicate, return safely
+        if (
+          existing.status === "PROCESSED" ||
+          existing.status === "DUPLICATE" ||
+          existing.status === "INCOMPLETE"
+        ) {
+          safeLog("Webhook", `Duplicate webhook event already recorded (${existing.status}): ${eventId}`);
           return {
             success: true,
             duplicate: true,
             eventId,
-            message: "Duplicate webhook event already processed",
+            message:
+              existing.status === "INCOMPLETE"
+                ? "Duplicate webhook event already recorded (INCOMPLETE)"
+                : "Duplicate webhook event already processed",
           };
         }
 
-        // B. If actively being processed by a live worker lease, return in-progress
+        // B. If previously failed and exhausted max retry attempts, halt retries safely
+        if (existing.status === "FAILED" && (existing.attempts || 0) >= 3) {
+          safeWarn(
+            "Webhook",
+            `Webhook event ${eventId} exhausted max retry attempts (${existing.attempts}); skipping duplicate retry.`
+          );
+          return {
+            success: false,
+            retryable: false,
+            eventId,
+            message: `Webhook event already exceeded maximum retry attempts (${existing.attempts})`,
+          };
+        }
+
+        // C. If actively being processed by a live worker lease, return in-progress
         if (existing.status === "PROCESSING" && existing.leaseExpiresAt && existing.leaseExpiresAt > now) {
           safeLog("Webhook", `Duplicate delivery for in-flight event ${eventId} under active worker lease`);
           return {
@@ -143,7 +165,7 @@ export async function processShiprocketWebhook(
           };
         }
 
-        // C. If RECEIVED or recoverable (expired lease or FAILED with attempts < 3), reuse for claiming
+        // D. If RECEIVED or recoverable (expired lease or FAILED with attempts < 3), reuse for claiming
         webhookRecord = existing;
       } else {
         safeLog("Webhook", `Duplicate webhook event detected: ${eventId}`);
@@ -359,14 +381,16 @@ export async function processShiprocketWebhook(
           // STRICT SAFETY RULE:
           // Carrier cancelling shipment does NOT cancel customer order!
           // Do NOT set orderStatus or paymentStatus to CANCELLED.
+          const incidentKey = `cc_${awb || matchedOrder.orderNumber}_${Date.now()}`;
           targetShippingStatus = "Carrier Cancelled";
           orderUpdates["shipment.shipmentState"] = "REASSIGNMENT_BLOCKED";
           orderUpdates["shipment.requiresReview"] = true;
           orderUpdates["shipment.reviewCategory"] = "CARRIER_CANCELLATION";
+          orderUpdates["shipment.reviewIncidentId"] = incidentKey;
           orderUpdates["shipment.reviewReason"] = `Carrier cancelled AWB ${awb || matchedOrder.shipment?.awbCode}. Courier reassignment blocked pending review.`;
 
           pushUpdates["shipment.carrierCancellations"] = {
-            incidentKey: `cc_${awb || matchedOrder.orderNumber}_${Date.now()}`,
+            incidentKey,
             isBestEffort,
             originatingWebhookEventId: eventId,
             receivedAt: new Date(),
@@ -495,11 +519,16 @@ export async function processShiprocketWebhook(
     const finalErrorMsg = hasIncompleteScans ? `Processed with incomplete/unverified checkpoints: ${incompleteReason}` : null;
 
     let appliedOrderMutation = false;
+    let txFailureError: string | null = null;
+    let isUnsupportedTransactionError = false;
 
     // Transaction Coordination Strategy:
     // Webhook Order processing REQUIRES a transaction-capable MongoDB topology (replica set or sharded cluster).
     // Standalone fallback has been eliminated to guarantee 0% TOCTOU race conditions.
-    const session = await mongoose.startSession().catch(() => null);
+    const session = await mongoose.startSession().catch((sessionErr: unknown) => {
+      txFailureError = sessionErr instanceof Error ? sessionErr.message : String(sessionErr);
+      return null;
+    });
     if (session) {
       try {
         await session.withTransaction(async () => {
@@ -617,25 +646,43 @@ export async function processShiprocketWebhook(
           );
           return {
             success: false,
+            retryable: true,
             eventId,
             message: "Worker lease fence failed. Order mutation aborted.",
           };
         }
-        // Topology error or transaction failure -> fail closed
         appliedOrderMutation = false;
+        txFailureError = txErr instanceof Error ? txErr.message : String(txErr);
+        const lowerMsg = txFailureError.toLowerCase();
+        isUnsupportedTransactionError =
+          lowerMsg.includes("replica set") ||
+          lowerMsg.includes("transaction numbers") ||
+          lowerMsg.includes("transactions are not supported") ||
+          lowerMsg.includes("mongos");
       } finally {
         await session.endSession().catch(() => {});
       }
+    } else {
+      isUnsupportedTransactionError = true;
+      if (!txFailureError) {
+        txFailureError = "MongoDB session unavailable";
+      }
     }
 
-    // FAIL-CLOSED POLICY (Standalone / Unsupported Transactions):
-    // If multi-document ACID transactions are unavailable, DO NOT perform any Order mutation!
-    // Fail closed: do not update Order shipment fields, fulfilment status, review fields, or tracking activities.
-    // Preserve event for safe retry or administrative investigation.
+    // FAIL-CLOSED POLICY (Standalone / Unsupported Transactions / Transaction Failures):
+    // If multi-document ACID transactions fail or are unavailable, DO NOT perform any non-atomic Order mutation!
+    // Preserve actual error details and mark event retryable.
     if (!appliedOrderMutation) {
+      const errorDetail = txFailureError || "Transaction failed or unsupported MongoDB topology";
+      const recordedError = isUnsupportedTransactionError
+        ? `RECOVERABLE_UNSUPPORTED_TRANSACTIONS: ${errorDetail}`
+        : `WEBHOOK_TRANSACTION_ERROR: ${errorDetail}`;
+
       safeError(
         "Webhook",
-        `MongoDB deployment does not support multi-document ACID transactions. Failing closed for event ${eventId}. Webhook Order processing requires a transaction-capable MongoDB replica set.`
+        isUnsupportedTransactionError
+          ? `MongoDB deployment does not support multi-document ACID transactions. Failing closed for event ${eventId}: ${errorDetail}`
+          : `Database transaction failed while processing event ${eventId}: ${errorDetail}`
       );
 
       await WebhookEvent.findOneAndUpdate(
@@ -644,15 +691,18 @@ export async function processShiprocketWebhook(
           $set: {
             status: "FAILED",
             leaseExpiresAt: null,
-            error: "RECOVERABLE_UNSUPPORTED_TRANSACTIONS: Webhook Order processing requires transaction-capable MongoDB replica set.",
+            error: recordedError,
           },
         }
       );
 
       return {
         success: false,
+        retryable: true,
         eventId,
-        message: "Multi-document transactions unavailable. Failed closed to prevent TOCTOU race.",
+        message: isUnsupportedTransactionError
+          ? "Multi-document transactions unavailable. Failed closed to prevent TOCTOU race."
+          : `Webhook processing failed: ${errorDetail}`,
       };
     }
 
@@ -687,6 +737,7 @@ export async function processShiprocketWebhook(
 
     return {
       success: false,
+      retryable: true,
       eventId,
       message: `Webhook processing error: ${errorMsg}`,
     };

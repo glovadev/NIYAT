@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin-guard";
 import { connectToDatabase } from "@/lib/db/mongoose";
-import { printManifest } from "@/lib/shiprocket";
+import { printManifest, resolveShiprocketHttpStatus } from "@/lib/shiprocket";
 import { apiSuccess, apiError } from "@/lib/api/response";
 
 export const dynamic = "force-dynamic";
@@ -25,7 +25,7 @@ export async function POST(
     });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : "Failed to retrieve printable manifest";
-    return apiError("MANIFEST_PRINT_FAILED", msg, 400);
+    return apiError("MANIFEST_PRINT_FAILED", msg, resolveShiprocketHttpStatus(error, 400));
   }
 }
 

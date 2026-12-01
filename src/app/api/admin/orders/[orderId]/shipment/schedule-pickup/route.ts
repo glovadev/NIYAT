@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin-guard";
 import { connectToDatabase } from "@/lib/db/mongoose";
-import { scheduleCourierPickup } from "@/lib/shiprocket";
+import { scheduleCourierPickup, resolveShiprocketHttpStatus } from "@/lib/shiprocket";
 import { apiSuccess, apiError } from "@/lib/api/response";
 import { z } from "zod";
 
@@ -24,7 +24,15 @@ export async function POST(
     const body = await req.json().catch(() => ({}));
 
     const parsed = schedulePickupSchema.safeParse(body);
-    const updatedOrder = await scheduleCourierPickup(orderId, parsed.success ? parsed.data.pickupDate : undefined);
+    if (!parsed.success) {
+      return apiError(
+        "VALIDATION_ERROR",
+        parsed.error.errors[0]?.message || "Invalid pickupDate parameter; expected YYYY-MM-DD string",
+        400
+      );
+    }
+
+    const updatedOrder = await scheduleCourierPickup(orderId, parsed.data.pickupDate);
 
     return apiSuccess({
       orderNumber: updatedOrder.orderNumber,
@@ -35,7 +43,7 @@ export async function POST(
     });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : "Failed to schedule pickup";
-    return apiError("PICKUP_SCHEDULING_FAILED", msg, 400);
+    return apiError("PICKUP_SCHEDULING_FAILED", msg, resolveShiprocketHttpStatus(error, 400));
   }
 }
 

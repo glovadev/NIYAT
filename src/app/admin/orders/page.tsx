@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Image from "next/image";
 import { formatPaise } from "@/lib/utils";
 import { adminFetch } from "@/lib/api/admin-client";
+import { useAuth } from "@/lib/auth/auth-context";
 import {
   ShoppingBag,
   Search,
@@ -34,6 +35,20 @@ import {
   ArrowRight,
   Info,
 } from "lucide-react";
+
+function sanitizeExternalUrl(url: unknown): string | null {
+  if (typeof url !== "string") return null;
+  const trimmed = url.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return trimmed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 interface AdminOrderItem {
   id: string;
@@ -79,7 +94,9 @@ interface DetailedOrder {
     email?: string;
   };
   shippingAddress: {
-    fullName: string;
+    recipientName?: string;
+    fullName?: string;
+    phone?: string;
     addressLine1: string;
     addressLine2?: string;
     city: string;
@@ -88,12 +105,14 @@ interface DetailedOrder {
     country: string;
   };
   items: Array<{
-    name: string;
+    productName?: string;
+    name?: string;
     sizeLabel: string;
     sku: string;
     imageUrl?: string;
-    regularPricePaise: number;
-    effectivePricePaise: number;
+    unitPricePaise?: number;
+    regularPricePaise?: number;
+    effectivePricePaise?: number;
     quantity: number;
     lineTotalPaise: number;
   }>;
@@ -192,6 +211,8 @@ interface DetailedOrder {
 }
 
 export default function AdminOrdersPage() {
+  const { profile } = useAuth();
+  const [serverRole, setServerRole] = useState<string | null>(null);
   const [orders, setOrders] = useState<AdminOrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -293,13 +314,38 @@ export default function AdminOrdersPage() {
     }
   }, []);
 
+  useEffect(() => {
+    try {
+      const cached = localStorage.getItem("niyat_admin_session") || localStorage.getItem("niyat_dev_admin");
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (parsed?.role) setServerRole(parsed.role);
+      }
+    } catch (_) {}
+
+    adminFetch<{ role?: string }>("/api/me")
+      .then((res) => {
+        if (res.ok && res.data?.role) {
+          setServerRole(res.data.role);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const isFullAdmin = (serverRole || profile?.role) === "ADMIN";
+
   const openOrderDetail = async (orderId: string) => {
     setSelectedOrderId(orderId);
+    setDetailedOrder(null);
     setDetailLoading(true);
     setActionFeedback(null);
     setServiceabilityError(null);
     setCouriers([]);
     setSelectedCourierId(null);
+    setParcelWeightGrams(500);
+    setParcelLengthCm(15);
+    setParcelBreadthCm(10);
+    setParcelHeightCm(10);
     try {
       const res = await adminFetch<DetailedOrder>(`/api/admin/orders/${orderId}`);
       if (res.ok && res.data) {
@@ -309,7 +355,7 @@ export default function AdminOrdersPage() {
         setTrackingNumber(res.data.shipment?.awbCode || res.data.shipment?.trackingNumber || "");
         setTrackingUrl(res.data.shipment?.trackingUrl || "");
 
-        // Set parcel specs if available
+        // Set parcel specs if available, otherwise defaults remain reset
         if (res.data.shipment?.parcel) {
           setParcelWeightGrams(res.data.shipment.parcel.weightGrams || 500);
           setParcelLengthCm(res.data.shipment.parcel.lengthCm || 15);
@@ -470,8 +516,9 @@ export default function AdminOrdersPage() {
       });
       await openOrderDetail(selectedOrderId);
       loadOrders();
-      if (res.data?.labelUrl) {
-        window.open(res.data.labelUrl, "_blank", "noopener,noreferrer");
+      const safeLabelUrl = sanitizeExternalUrl(res.data?.labelUrl);
+      if (safeLabelUrl) {
+        window.open(safeLabelUrl, "_blank", "noopener,noreferrer");
       }
     } catch (err: unknown) {
       setActionFeedback({
@@ -537,8 +584,9 @@ export default function AdminOrdersPage() {
       });
       await openOrderDetail(selectedOrderId);
       loadOrders();
-      if (res.data?.manifestUrl) {
-        window.open(res.data.manifestUrl, "_blank", "noopener,noreferrer");
+      const safeManifestUrl = sanitizeExternalUrl(res.data?.manifestUrl);
+      if (safeManifestUrl) {
+        window.open(safeManifestUrl, "_blank", "noopener,noreferrer");
       }
     } catch (err: unknown) {
       setActionFeedback({
@@ -559,11 +607,12 @@ export default function AdminOrdersPage() {
         { method: "POST" }
       );
 
-      if (!res.ok || !res.data?.manifestUrl) {
+      const safeManifestUrl = sanitizeExternalUrl(res.data?.manifestUrl);
+      if (!res.ok || !safeManifestUrl) {
         throw new Error(res.error?.message || "Printable manifest not found");
       }
 
-      window.open(res.data.manifestUrl, "_blank", "noopener,noreferrer");
+      window.open(safeManifestUrl, "_blank", "noopener,noreferrer");
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : "Failed to open manifest");
     } finally {
@@ -843,6 +892,57 @@ export default function AdminOrdersPage() {
   const isReconciling = shipmentState === "RECONCILIATION_REQUIRED";
   const isReassignmentBlocked = shipmentState === "REASSIGNMENT_BLOCKED";
   const overrideRequest = detailedOrder?.shipment?.overrideRequest;
+
+  const hasShiprocketOrder = Boolean(detailedOrder?.shipment?.shiprocketOrderId);
+  const hasAwb = Boolean(detailedOrder?.shipment?.awbCode);
+  const hasLabel = Boolean(detailedOrder?.shipment?.labelUrl);
+  const hasPickup = Boolean(
+    detailedOrder?.shipment?.pickupTokenNumber || detailedOrder?.shipment?.pickupScheduledDate
+  );
+  const lastFailedStep = detailedOrder?.shipment?.lastFailedStep;
+
+  const canCreateOrder =
+    !hasShiprocketOrder &&
+    !hasAwb &&
+    !isReconciling &&
+    !isReassignmentBlocked &&
+    (shipmentState === "IDLE" ||
+      (shipmentState === "FAILED" && (!lastFailedStep || lastFailedStep === "CREATE_ORDER")));
+
+  const canAssignAwb =
+    hasShiprocketOrder &&
+    !hasAwb &&
+    !isReconciling &&
+    !isReassignmentBlocked &&
+    (shipmentState === "ORDER_CREATED" ||
+      (shipmentState === "FAILED" && (!lastFailedStep || lastFailedStep === "ASSIGN_AWB")));
+
+  const canGenerateLabel =
+    hasAwb &&
+    !hasLabel &&
+    !isReconciling &&
+    !isReassignmentBlocked &&
+    (shipmentState === "AWB_ASSIGNED" ||
+      (shipmentState === "FAILED" && lastFailedStep === "GENERATE_LABEL"));
+
+  const canSchedulePickup =
+    hasAwb &&
+    hasLabel &&
+    !hasPickup &&
+    !isReconciling &&
+    !isReassignmentBlocked &&
+    (shipmentState === "LABEL_GENERATED" ||
+      (shipmentState === "FAILED" && lastFailedStep === "SCHEDULE_PICKUP"));
+
+  const canGenerateManifest =
+    hasAwb &&
+    hasLabel &&
+    hasPickup &&
+    !detailedOrder?.shipment?.manifestUrl &&
+    !isReconciling &&
+    !isReassignmentBlocked &&
+    (shipmentState === "PICKUP_SCHEDULED" ||
+      (shipmentState === "FAILED" && lastFailedStep === "GENERATE_MANIFEST"));
 
   // Stepper calculations
   const steps = [
@@ -1209,14 +1309,16 @@ export default function AdminOrdersPage() {
                           Run Remote Reconciliation Query
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() => setShowForceResetModal(true)}
-                          className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-rose-300 border border-rose-500/30 transition text-xs flex items-center gap-1.5"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          Administrative Force Reset
-                        </button>
+                        {isFullAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => setShowForceResetModal(true)}
+                            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-rose-300 border border-rose-500/30 transition text-xs flex items-center gap-1.5"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            Administrative Force Reset
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1274,29 +1376,35 @@ export default function AdminOrdersPage() {
                           </div>
 
                           {/* Approval Form for Second Admin */}
-                          <div className="pt-2 border-t border-slate-800 space-y-3">
-                            <label className="block text-slate-300 text-[11px] font-medium">
-                              Second Admin Review Note (optional):
-                            </label>
-                            <input
-                              type="text"
-                              value={overrideReviewNote}
-                              onChange={(e) => setOverrideReviewNote(e.target.value)}
-                              placeholder="Verified courier portal cancellation confirmation..."
-                              className="w-full bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl px-3 py-1.5 text-xs text-white placeholder-slate-500 outline-none"
-                            />
-                            <div className="flex justify-end">
-                              <button
-                                type="button"
-                                onClick={handleApproveOverride}
-                                disabled={actionLoading === "OVERRIDE_APPROVE"}
-                                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold transition text-xs flex items-center gap-1.5 shadow-md shadow-emerald-500/20 disabled:opacity-50"
-                              >
-                                <ShieldCheck className="w-3.5 h-3.5" />
-                                {actionLoading === "OVERRIDE_APPROVE" ? "Approving..." : "Approve Override & Unlock Reassignment"}
-                              </button>
+                          {isFullAdmin ? (
+                            <div className="pt-2 border-t border-slate-800 space-y-3">
+                              <label className="block text-slate-300 text-[11px] font-medium">
+                                Second Admin Review Note (optional):
+                              </label>
+                              <input
+                                type="text"
+                                value={overrideReviewNote}
+                                onChange={(e) => setOverrideReviewNote(e.target.value)}
+                                placeholder="Verified courier portal cancellation confirmation..."
+                                className="w-full bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl px-3 py-1.5 text-xs text-white placeholder-slate-500 outline-none"
+                              />
+                              <div className="flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={handleApproveOverride}
+                                  disabled={actionLoading === "OVERRIDE_APPROVE"}
+                                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold transition text-xs flex items-center gap-1.5 shadow-md shadow-emerald-500/20 disabled:opacity-50"
+                                >
+                                  <ShieldCheck className="w-3.5 h-3.5" />
+                                  {actionLoading === "OVERRIDE_APPROVE" ? "Approving..." : "Approve Override & Unlock Reassignment"}
+                                </button>
+                              </div>
                             </div>
-                          </div>
+                          ) : (
+                            <p className="text-[11px] text-amber-300/80 pt-2 border-t border-slate-800">
+                              Manager approval (ADMIN role) is required to approve this override.
+                            </p>
+                          )}
                         </div>
                       ) : (
                         <div className="pt-1 flex items-center gap-3">
@@ -1338,7 +1446,11 @@ export default function AdminOrdersPage() {
                         <MapPin className="w-3.5 h-3.5 text-amber-400" />
                         Shipping Destination
                       </div>
-                      <div className="text-white font-medium">{detailedOrder.shippingAddress.fullName}</div>
+                      <div className="text-white font-medium">
+                        {detailedOrder.shippingAddress.recipientName ||
+                          detailedOrder.shippingAddress.fullName ||
+                          detailedOrder.customer.name}
+                      </div>
                       <div className="text-slate-400">
                         {detailedOrder.shippingAddress.addressLine1}
                         {detailedOrder.shippingAddress.addressLine2 && `, ${detailedOrder.shippingAddress.addressLine2}`}
@@ -1507,11 +1619,11 @@ export default function AdminOrdersPage() {
                           {loadingCouriers ? "Checking Rates..." : "Check Serviceability & Compare Rates"}
                         </button>
 
-                        {(shipmentState === "IDLE" || shipmentState === "FAILED") && (
+                        {canCreateOrder && (
                           <button
                             type="button"
                             onClick={handleCreateShipment}
-                            disabled={actionLoading === "CREATE" || isReconciling || isReassignmentBlocked}
+                            disabled={actionLoading === "CREATE"}
                             className="px-4 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-xs transition flex items-center gap-1.5 shadow-sm disabled:opacity-50"
                           >
                             <Package className="w-3.5 h-3.5" />
@@ -1571,7 +1683,7 @@ export default function AdminOrdersPage() {
                                     <div className="font-bold text-amber-400 text-xs">
                                       ₹{c.rate.toFixed(2)}
                                     </div>
-                                    {shipmentState === "ORDER_CREATED" && (
+                                    {canAssignAwb && (
                                       <button
                                         type="button"
                                         onClick={(e) => {
@@ -1628,25 +1740,32 @@ export default function AdminOrdersPage() {
                           </div>
 
                           <div className="flex items-center gap-2 flex-wrap">
-                            {detailedOrder.shipment.trackingUrl && (
-                              <a
-                                href={detailedOrder.shipment.trackingUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs font-medium transition inline-flex items-center gap-1.5"
-                              >
-                                <ExternalLink className="w-3 h-3 text-amber-400" />
-                                Public Tracking URL
-                              </a>
-                            )}
+                            {(() => {
+                              const safeTrackingUrl = sanitizeExternalUrl(detailedOrder.shipment.trackingUrl);
+                              return (
+                                safeTrackingUrl && (
+                                  <a
+                                    href={safeTrackingUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs font-medium transition inline-flex items-center gap-1.5"
+                                  >
+                                    <ExternalLink className="w-3 h-3 text-amber-400" />
+                                    Public Tracking URL
+                                  </a>
+                                )
+                              );
+                            })()}
 
-                            <button
-                              type="button"
-                              onClick={() => setShowCancelModal(true)}
-                              className="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs font-medium transition"
-                            >
-                              Cancel AWB
-                            </button>
+                            {isFullAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => setShowCancelModal(true)}
+                                className="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs font-medium transition"
+                              >
+                                Cancel AWB
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -1661,27 +1780,30 @@ export default function AdminOrdersPage() {
                               </p>
                             </div>
                             <div className="pt-2">
-                              {detailedOrder.shipment.labelUrl ? (
-                                <a
-                                  href={detailedOrder.shipment.labelUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="w-full px-3 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-xs transition flex items-center justify-center gap-1.5 shadow-sm"
-                                >
-                                  <Printer className="w-3.5 h-3.5" />
-                                  Print Shipping Label (PDF)
-                                </a>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={handleGenerateLabel}
-                                  disabled={actionLoading === "LABEL"}
-                                  className="w-full px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-medium text-xs transition flex items-center justify-center gap-1.5 border border-slate-700 disabled:opacity-50"
-                                >
-                                  <FileText className="w-3.5 h-3.5" />
-                                  {actionLoading === "LABEL" ? "Generating Label..." : "Generate Label"}
-                                </button>
-                              )}
+                              {(() => {
+                                const safeLabelUrl = sanitizeExternalUrl(detailedOrder.shipment.labelUrl);
+                                return safeLabelUrl ? (
+                                  <a
+                                    href={safeLabelUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="w-full px-3 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-xs transition flex items-center justify-center gap-1.5 shadow-sm"
+                                  >
+                                    <Printer className="w-3.5 h-3.5" />
+                                    Print Shipping Label (PDF)
+                                  </a>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={handleGenerateLabel}
+                                    disabled={actionLoading === "LABEL" || !canGenerateLabel}
+                                    className="w-full px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-medium text-xs transition flex items-center justify-center gap-1.5 border border-slate-700 disabled:opacity-50"
+                                  >
+                                    <FileText className="w-3.5 h-3.5" />
+                                    {actionLoading === "LABEL" ? "Generating Label..." : "Generate Label"}
+                                  </button>
+                                );
+                              })()}
                             </div>
                           </div>
 
@@ -1705,7 +1827,8 @@ export default function AdminOrdersPage() {
                                     type="date"
                                     value={pickupDate}
                                     onChange={(e) => setPickupDate(e.target.value)}
-                                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white outline-none"
+                                    disabled={!canSchedulePickup}
+                                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white outline-none disabled:opacity-50"
                                   />
                                 </div>
                               )}
@@ -1715,7 +1838,7 @@ export default function AdminOrdersPage() {
                                 <button
                                   type="button"
                                   onClick={handleSchedulePickup}
-                                  disabled={actionLoading === "PICKUP"}
+                                  disabled={actionLoading === "PICKUP" || !canSchedulePickup}
                                   className="w-full px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-medium text-xs transition flex items-center justify-center gap-1.5 border border-slate-700 disabled:opacity-50"
                                 >
                                   <Calendar className="w-3.5 h-3.5" />
@@ -1748,7 +1871,7 @@ export default function AdminOrdersPage() {
                                 <button
                                   type="button"
                                   onClick={handleGenerateManifest}
-                                  disabled={actionLoading === "MANIFEST"}
+                                  disabled={actionLoading === "MANIFEST" || !canGenerateManifest}
                                   className="w-full px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-medium text-xs transition flex items-center justify-center gap-1.5 border border-slate-700 disabled:opacity-50"
                                 >
                                   <FileText className="w-3.5 h-3.5" />
@@ -1761,7 +1884,7 @@ export default function AdminOrdersPage() {
                       </div>
                     ) : (
                       /* If order is created in Shiprocket but no AWB assigned */
-                      shipmentState === "ORDER_CREATED" && (
+                      canAssignAwb && (
                         <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-4">
                           <div>
                             <div className="text-white font-semibold text-xs">Step 2: Assign Courier Partner</div>
@@ -1834,7 +1957,7 @@ export default function AdminOrdersPage() {
                               {it.imageUrl ? (
                                 <Image
                                   src={it.imageUrl}
-                                  alt={it.name}
+                                  alt={it.productName || it.name || "Product"}
                                   fill
                                   sizes="40px"
                                   className="object-cover"
@@ -1846,9 +1969,9 @@ export default function AdminOrdersPage() {
                               )}
                             </div>
                             <div>
-                              <div className="text-white font-medium">{it.name}</div>
+                              <div className="text-white font-medium">{it.productName || it.name || "Formulation"}</div>
                               <div className="text-slate-500 text-[11px]">
-                                {it.sizeLabel} • Qty: {it.quantity} × {formatPaise(it.effectivePricePaise)}
+                                {it.sizeLabel} • Qty: {it.quantity} × {formatPaise(it.unitPricePaise ?? it.effectivePricePaise ?? 0)}
                               </div>
                             </div>
                           </div>

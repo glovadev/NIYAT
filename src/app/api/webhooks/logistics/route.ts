@@ -51,6 +51,7 @@ export async function POST(req: NextRequest) {
   try {
     await connectToDatabase();
     const result = await processShiprocketWebhook(payload as Record<string, unknown>);
+    const httpStatus = !result.success && result.retryable ? 500 : 200;
 
     return NextResponse.json(
       {
@@ -63,7 +64,7 @@ export async function POST(req: NextRequest) {
         shippingStatus: result.shippingStatus,
         message: result.message,
       },
-      { status: 200 }
+      { status: httpStatus }
     );
   } catch (error: unknown) {
     const errorMsg = error instanceof Error ? error.message : "Internal webhook processing error";

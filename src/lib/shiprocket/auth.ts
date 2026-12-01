@@ -1,6 +1,6 @@
 import { CachedToken, ShiprocketAuthTokenResponse } from "./types";
 import { getShiprocketConfig } from "./config";
-import { ShiprocketAuthError, ShiprocketTimeoutError, classifyShiprocketHttpError } from "./errors";
+import { ShiprocketAuthError, ShiprocketServerError, ShiprocketTimeoutError, classifyShiprocketHttpError } from "./errors";
 import { safeLog, safeWarn, safeError } from "./sanitize";
 
 const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
@@ -10,7 +10,7 @@ export class ShiprocketAuthManager {
   private static instance: ShiprocketAuthManager | null = null;
   private cachedToken: CachedToken | null = null;
   private inFlightAuthPromise: Promise<string> | null = null;
-  private fetchFn: typeof fetch = fetch.bind(globalThis);
+  private fetchFn?: typeof fetch;
 
   public static getInstance(): ShiprocketAuthManager {
     if (!ShiprocketAuthManager.instance) {
@@ -25,7 +25,7 @@ export class ShiprocketAuthManager {
   }
 
   public setFetchFnForTesting(fn?: typeof fetch): void {
-    this.fetchFn = fn || fetch.bind(globalThis);
+    this.fetchFn = fn;
   }
 
   public invalidateToken(): void {
@@ -74,7 +74,8 @@ export class ShiprocketAuthManager {
     const timeoutId = setTimeout(() => controller.abort(), config.requestTimeoutMs);
 
     try {
-      const response = await this.fetchFn(loginUrl, {
+      const activeFetch = this.fetchFn || globalThis.fetch;
+      const response = await activeFetch(loginUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -115,8 +116,12 @@ export class ShiprocketAuthManager {
         throw err;
       }
 
-      safeError("Auth", "Shiprocket authentication failed", err instanceof Error ? err.message : String(err));
-      throw err;
+      const msg = err instanceof Error ? err.message : String(err);
+      safeError("Auth", "Shiprocket authentication failed", msg);
+      if (err && typeof err === "object" && "statusCode" in err && "isRetryable" in err) {
+        throw err;
+      }
+      throw new ShiprocketServerError(`Shiprocket authentication request failed: ${msg}`, 502, "/auth/login");
     }
   }
 }

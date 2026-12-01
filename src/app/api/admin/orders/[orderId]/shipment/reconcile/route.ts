@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin-guard";
 import { connectToDatabase } from "@/lib/db/mongoose";
-import { reconcileShipment, adminForceResetShipment } from "@/lib/shiprocket";
+import { reconcileShipment, adminForceResetShipment, resolveShiprocketHttpStatus } from "@/lib/shiprocket";
 import { apiSuccess, apiError } from "@/lib/api/response";
 import { z } from "zod";
 
@@ -73,7 +73,7 @@ export async function POST(
     });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : "Reconciliation failed";
-    return apiError("RECONCILIATION_ERROR", msg, 400);
+    return apiError("RECONCILIATION_ERROR", msg, resolveShiprocketHttpStatus(error, 400));
   }
 }
 

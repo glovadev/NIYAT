@@ -99,6 +99,7 @@ export async function releaseShipmentLock(
     "shipment.shipmentState": finalSuccessState,
     "shipment.operationId": null,
     "shipment.lockTimestamp": null,
+    "shipment.lastFailedStep": null,
     "shipment.lastError": null,
   };
 

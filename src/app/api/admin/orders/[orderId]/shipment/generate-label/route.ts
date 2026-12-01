@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin-guard";
 import { connectToDatabase } from "@/lib/db/mongoose";
-import { generateShippingLabel } from "@/lib/shiprocket";
+import { generateShippingLabel, resolveShiprocketHttpStatus } from "@/lib/shiprocket";
 import { apiSuccess, apiError } from "@/lib/api/response";
 
 export const dynamic = "force-dynamic";
@@ -27,7 +27,7 @@ export async function POST(
     });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : "Failed to generate label";
-    return apiError("LABEL_GENERATION_FAILED", msg, 400);
+    return apiError("LABEL_GENERATION_FAILED", msg, resolveShiprocketHttpStatus(error, 400));
   }
 }
 

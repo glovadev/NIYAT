@@ -1,6 +1,7 @@
 import crypto from "crypto";
-import { Order, IOrder } from "@/models/Order";
+import { Order, IOrder, ShipmentState } from "@/models/Order";
 import { ShiprocketClient } from "./client";
+import { acquireShipmentLock } from "./lock";
 import { ShiprocketValidationError } from "./errors";
 import { safeLog, safeWarn, safeError } from "./sanitize";
 
@@ -26,55 +27,115 @@ export async function cancelAwbShipment(
   client: ShiprocketClient = new ShiprocketClient()
 ): Promise<IOrder> {
   const order = await Order.findById(orderId);
-  if (!order || !order.shipment || !order.shipment.awbCode) {
+  if (!order) {
+    throw new ShiprocketValidationError("Order not found", 404);
+  }
+
+  const currentState: ShipmentState = order.shipment?.shipmentState || "IDLE";
+  if (currentState === "RECONCILIATION_REQUIRED") {
+    throw new ShiprocketValidationError(
+      "Shipment is in RECONCILIATION_REQUIRED state. Reconcile with Shiprocket before cancelling AWB.",
+      409
+    );
+  }
+  if (currentState === "REASSIGNMENT_BLOCKED") {
+    throw new ShiprocketValidationError(
+      "Courier reassignment is already blocked pending administrative review.",
+      409
+    );
+  }
+
+  if (!order.shipment || !order.shipment.awbCode) {
     throw new ShiprocketValidationError("Order does not have an active AWB to cancel", 400);
+  }
+
+  const validCancellableStates: ShipmentState[] = [
+    "AWB_ASSIGNED",
+    "LABEL_GENERATED",
+    "PICKUP_SCHEDULED",
+    "MANIFEST_GENERATED",
+    "LOGISTICS_READY",
+    "FAILED",
+  ];
+  const lock = await acquireShipmentLock(orderId, currentState, validCancellableStates);
+  if (!lock.acquired) {
+    throw new ShiprocketValidationError(
+      lock.error || "Cannot cancel AWB while another shipment operation is in progress",
+      409
+    );
   }
 
   const awbCode = order.shipment.awbCode;
   const cancellationId = `cxl_${crypto.randomUUID().slice(0, 12)}`;
   safeLog("Cancellation", `Cancelling AWB ${awbCode} for order ${order.orderNumber} (Incident: ${cancellationId})`);
 
-  let outcome: "CONFIRMED" | "REJECTED_BY_CARRIER" = "CONFIRMED";
-  let carrierResponse = "";
-
+  let lockFinalized = false;
   try {
-    const res = await client.post<CancelAwbResponse>("/orders/cancel/shipment/awbs", {
-      awbs: [awbCode],
-    });
-    carrierResponse = res.message || res.response || "Cancellation request accepted";
-  } catch (err: unknown) {
-    outcome = "REJECTED_BY_CARRIER";
-    carrierResponse = err instanceof Error ? err.message : String(err);
-    safeError("Cancellation", `AWB cancellation failed for ${awbCode}: ${carrierResponse}`);
-  }
+    let outcome: "CONFIRMED" | "REJECTED_BY_CARRIER" = "CONFIRMED";
+    let carrierResponse = "";
 
-  const updated = await Order.findByIdAndUpdate(
-    orderId,
-    {
-      $set: {
-        "shipment.shipmentState": "REASSIGNMENT_BLOCKED",
-        "shipment.requiresReview": true,
-        "shipment.reviewCategory": "REASSIGNMENT_BLOCKED",
-        "shipment.reviewIncidentId": cancellationId,
-        "shipment.reviewReason": `AWB ${awbCode} cancelled (${outcome}). Reassignment blocked until administrative review.`,
-      },
-      $push: {
-        "shipment.awbCancellations": {
-          cancellationId,
-          awbCode,
-          requestedAt: new Date(),
-          outcome,
-          carrierResponse,
-          actingAdminId: adminId,
-          actingAdminEmail: adminEmail,
-          overrideReason: reason,
+    try {
+      const res = await client.post<CancelAwbResponse>("/orders/cancel/shipment/awbs", {
+        awbs: [awbCode],
+      });
+      carrierResponse = res.message || res.response || "Cancellation request accepted";
+    } catch (err: unknown) {
+      outcome = "REJECTED_BY_CARRIER";
+      carrierResponse = err instanceof Error ? err.message : String(err);
+      safeError("Cancellation", `AWB cancellation failed for ${awbCode}: ${carrierResponse}`);
+    }
+
+    const updated = await Order.findOneAndUpdate(
+      { _id: orderId, "shipment.operationId": lock.operationId },
+      {
+        $set: {
+          "shipment.shipmentState": "REASSIGNMENT_BLOCKED",
+          "shipment.operationId": null,
+          "shipment.lockTimestamp": null,
+          "shipment.requiresReview": true,
+          "shipment.reviewCategory": "REASSIGNMENT_BLOCKED",
+          "shipment.reviewIncidentId": cancellationId,
+          "shipment.reviewReason": `AWB ${awbCode} cancelled (${outcome}). Reassignment blocked until administrative review.`,
+        },
+        $push: {
+          "shipment.awbCancellations": {
+            cancellationId,
+            awbCode,
+            requestedAt: new Date(),
+            outcome,
+            carrierResponse,
+            actingAdminId: adminId,
+            actingAdminEmail: adminEmail,
+            overrideReason: reason,
+          },
         },
       },
-    },
-    { new: true }
-  );
+      { new: true }
+    );
 
-  return updated!;
+    if (!updated) {
+      throw new ShiprocketValidationError(
+        "Failed to persist AWB cancellation: shipment lock ownership was lost.",
+        409
+      );
+    }
+
+    lockFinalized = true;
+    return updated;
+  } finally {
+    if (!lockFinalized) {
+      await Order.findOneAndUpdate(
+        { _id: orderId, "shipment.operationId": lock.operationId },
+        {
+          $set: {
+            "shipment.shipmentState": currentState,
+            "shipment.operationId": null,
+            "shipment.lockTimestamp": null,
+          },
+        }
+      ).catch(() => {});
+    }
+  }
 }
 
 /**
@@ -310,7 +371,24 @@ export async function approveEmergencyOverride(
     "shipment.overrideRequest.reviewerAdminEmail": reviewerAdminEmail,
     "shipment.overrideRequest.reviewNote": reviewNote?.trim(),
     "shipment.shipmentState": "ORDER_CREATED", // Unblocks courier assignment
-    "shipment.awbCode": null, // Reset previous cancelled AWB
+    "shipment.awbCode": null, // Reset previous cancelled AWB and all AWB-bound artifacts
+    "shipment.courierCompanyId": null,
+    "shipment.courierName": null,
+    "shipment.carrier": null,
+    "shipment.trackingNumber": null,
+    "shipment.trackingUrl": null,
+    "shipment.labelUrl": null,
+    "shipment.manifestUrl": null,
+    "shipment.pickupTokenNumber": null,
+    "shipment.pickupScheduledDate": null,
+    "shipment.estimatedDeliveryDate": null,
+    "shipment.shippedAt": null,
+    "shipment.currentShippingStatus": "AWB Cancelled - Ready for Reassignment",
+    "shipment.currentStatusCode": 0,
+    "shipment.lastFailedStep": null,
+    "shipment.lastError": null,
+    "shipment.operationId": null,
+    "shipment.lockTimestamp": null,
   };
 
   if (shouldClearReview) {

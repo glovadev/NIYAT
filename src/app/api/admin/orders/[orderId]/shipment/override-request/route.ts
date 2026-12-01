@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin-guard";
 import { connectToDatabase } from "@/lib/db/mongoose";
-import { requestEmergencyOverride } from "@/lib/shiprocket";
+import { requestEmergencyOverride, resolveShiprocketHttpStatus } from "@/lib/shiprocket";
 import { apiSuccess, apiError } from "@/lib/api/response";
 import { z } from "zod";
 
@@ -49,7 +49,7 @@ export async function POST(
     });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : "Failed to submit override request";
-    return apiError("OVERRIDE_REQUEST_FAILED", msg, 400);
+    return apiError("OVERRIDE_REQUEST_FAILED", msg, resolveShiprocketHttpStatus(error, 400));
   }
 }
 

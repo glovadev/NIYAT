@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin-guard";
 import { connectToDatabase } from "@/lib/db/mongoose";
 import { Order } from "@/models/Order";
-import { checkCourierServiceability } from "@/lib/shiprocket";
+import { checkCourierServiceability, resolveShiprocketHttpStatus } from "@/lib/shiprocket";
 import { apiSuccess, apiError } from "@/lib/api/response";
 import { z } from "zod";
 
@@ -38,29 +38,39 @@ export async function POST(
       return apiError("NOT_FOUND", "Order not found", 404);
     }
 
-    // Persist validated parcel specifications to the order's shipment so they are saved across page refreshes
-    await Order.findByIdAndUpdate(orderId, {
-      $set: {
-        "shipment.parcel": {
-          weightGrams: parsed.data.weightGrams,
-          lengthCm: parsed.data.lengthCm,
-          breadthCm: parsed.data.breadthCm,
-          heightCm: parsed.data.heightCm,
+    // Persist validated parcel specs ONLY before shipment order creation has advanced
+    const currentState = order.shipment?.shipmentState || "IDLE";
+    const canModifyParcel =
+      ["IDLE", "FAILED"].includes(currentState) && !order.shipment?.shiprocketOrderId;
+
+    if (canModifyParcel) {
+      await Order.findByIdAndUpdate(orderId, {
+        $set: {
+          "shipment.parcel": {
+            weightGrams: parsed.data.weightGrams,
+            lengthCm: parsed.data.lengthCm,
+            breadthCm: parsed.data.breadthCm,
+            heightCm: parsed.data.heightCm,
+          },
         },
-      },
-    });
+      });
+    }
+
+    const effectiveWeightGrams = canModifyParcel
+      ? parsed.data.weightGrams
+      : order.shipment?.parcel?.weightGrams || parsed.data.weightGrams;
 
     const result = await checkCourierServiceability({
       pickupPincode: parsed.data.pickupPincode,
       deliveryPincode: order.shippingAddress.postalCode,
-      weightGrams: parsed.data.weightGrams,
+      weightGrams: effectiveWeightGrams,
       cod: order.paymentMethod === "COD",
     });
 
     return apiSuccess(result);
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : "Serviceability query failed";
-    return apiError("SERVICEABILITY_ERROR", msg, 400);
+    return apiError("SERVICEABILITY_ERROR", msg, resolveShiprocketHttpStatus(error, 400));
   }
 }
 

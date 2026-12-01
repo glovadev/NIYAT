@@ -44,24 +44,41 @@ export async function POST(req: NextRequest) {
       return apiError("ORDER_ALREADY_PAID", "This order is already paid", 409);
     }
 
+    if (order.paymentStatus === "CANCELLED" || order.fulfilmentStatus === "CANCELLED") {
+      return apiError("ORDER_CANCELLED", "Cannot initiate payment for a cancelled order", 409);
+    }
+
+    if (order.paymentMethod !== "RAZORPAY") {
+      return apiError(
+        "INVALID_PAYMENT_METHOD",
+        "This order is not configured for Razorpay payment",
+        400
+      );
+    }
+
     if (order.totalPaise < 100) {
       return apiError("BAD_REQUEST", "Minimum amount to create Razorpay order is 100 paise (₹1.00)", 400);
     }
 
     let razorpayOrderId: string;
-    const keyId = serverEnv.RAZORPAY_KEY_ID || "rzp_test_placeholder";
-    const keySecret = serverEnv.RAZORPAY_KEY_SECRET;
-
-    // Check if live/test credentials are configured
-    if (
+    const isProduction = process.env.NODE_ENV === "production" || serverEnv.NODE_ENV === "production";
+    const keyId = serverEnv.RAZORPAY_KEY_ID || process.env.RAZORPAY_KEY_ID;
+    const keySecret = serverEnv.RAZORPAY_KEY_SECRET || process.env.RAZORPAY_KEY_SECRET;
+    const hasLiveCredentials = Boolean(
       keyId &&
       keySecret &&
       !keyId.includes("placeholder") &&
       !keySecret.includes("placeholder")
-    ) {
+    );
+
+    if (isProduction && !hasLiveCredentials) {
+      return apiError("CONFIGURATION_ERROR", "Razorpay is not configured for production payments", 500);
+    }
+
+    if (hasLiveCredentials) {
       const razorpay = new Razorpay({
-        key_id: keyId,
-        key_secret: keySecret,
+        key_id: keyId!,
+        key_secret: keySecret!,
       });
 
       const rzpOrder = await razorpay.orders.create({
@@ -76,7 +93,11 @@ export async function POST(req: NextRequest) {
 
       razorpayOrderId = rzpOrder.id;
     } else {
-      // Development sandbox mock order
+      // In non-production, only allow mock order if explicitly enabled for dev/test
+      const mockEnabled = process.env.ENABLE_DEV_MOCK_PAYMENTS === "true" || process.env.NODE_ENV === "test";
+      if (!mockEnabled) {
+        return apiError("CONFIGURATION_ERROR", "Razorpay credentials are not configured", 500);
+      }
       razorpayOrderId = `order_mock_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     }
 

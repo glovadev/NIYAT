@@ -146,6 +146,7 @@ export async function reconcileShipment(
       "shipment.lockTimestamp": null,
       "shipment.operationId": null,
       "shipment.requiresReview": false,
+      "shipment.lastFailedStep": null,
       "shipment.lastError": null,
     };
 
@@ -157,6 +158,9 @@ export async function reconcileShipment(
       updates["shipment.awbCode"] = remoteOrder.awbCode;
       updates["shipment.courierName"] = remoteOrder.courierName;
       updates["shipment.courierCompanyId"] = remoteOrder.courierCompanyId;
+      updates["shipment.carrier"] = remoteOrder.courierName;
+      updates["shipment.trackingNumber"] = remoteOrder.awbCode;
+      updates["shipment.trackingUrl"] = `https://shiprocket.co/tracking/${encodeURIComponent(remoteOrder.awbCode.trim())}`;
       updates["shipment.currentShippingStatus"] = "AWB Assigned";
       nextState = "AWB_ASSIGNED";
     }
@@ -231,10 +235,13 @@ export async function adminForceResetShipment(
   }
 
   // Safety Guard 1: Prevent duplicate remote order creation after ambiguous create-order outcomes.
-  // If the failure occurred during CREATE_ORDER or without a remote ID, require confirmed remote absence.
+  // If no remote ID exists and failure/reconciliation occurred during CREATE_ORDER, require confirmed remote absence.
+  // A stale lastFailedStep from a previously recovered step when shiprocketOrderId already exists must not trigger this guard.
   const isAmbiguousCreate =
-    order.shipment.lastFailedStep === "CREATE_ORDER" ||
-    (!order.shipment.shiprocketOrderId && order.shipment.shipmentState === "RECONCILIATION_REQUIRED");
+    !order.shipment.shiprocketOrderId &&
+    (order.shipment.shipmentState === "RECONCILIATION_REQUIRED" ||
+      (order.shipment.shipmentState === "FAILED" &&
+        order.shipment.lastFailedStep === "CREATE_ORDER"));
 
   if (isAmbiguousCreate) {
     if (!evidence?.confirmRemoteAbsence || !evidence?.evidenceReference || evidence.evidenceReference.trim().length < 3) {

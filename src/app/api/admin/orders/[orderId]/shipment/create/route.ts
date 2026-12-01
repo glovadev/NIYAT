@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin-guard";
 import { connectToDatabase } from "@/lib/db/mongoose";
 import { Order } from "@/models/Order";
-import { createShiprocketOrder } from "@/lib/shiprocket";
+import { createShiprocketOrder, resolveShiprocketHttpStatus } from "@/lib/shiprocket";
 import { apiSuccess, apiError } from "@/lib/api/response";
 import { z } from "zod";
 
@@ -67,7 +67,7 @@ export async function POST(
     });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : "Failed to create shipment in Shiprocket";
-    return apiError("SHIPMENT_CREATION_FAILED", msg, 400);
+    return apiError("SHIPMENT_CREATION_FAILED", msg, resolveShiprocketHttpStatus(error, 400));
   }
 }
 

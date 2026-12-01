@@ -16,6 +16,17 @@ export function getShiprocketConfig(): ShiprocketConfig {
   }
 
   const defaultPickupLocation = process.env.SHIPROCKET_DEFAULT_PICKUP_LOCATION?.trim();
+  const isProduction = process.env.NODE_ENV === "production";
+
+  if (!defaultPickupLocation) {
+    if (isProduction) {
+      throw new ShiprocketConfigError(
+        "Missing SHIPROCKET_DEFAULT_PICKUP_LOCATION in environment variables. Production requires an explicitly configured verified pickup location (e.g. 'home')."
+      );
+    }
+  }
+
+  const effectivePickupLocation = defaultPickupLocation || "home";
   const warehousePin = process.env.SHIPROCKET_WAREHOUSE_PIN?.trim();
   const webhookSecret = process.env.SHIPROCKET_WEBHOOK_SECRET?.trim();
 
@@ -28,7 +39,7 @@ export function getShiprocketConfig(): ShiprocketConfig {
   return {
     email,
     password,
-    defaultPickupLocation,
+    defaultPickupLocation: effectivePickupLocation,
     warehousePin,
     webhookSecret,
     baseUrl: process.env.SHIPROCKET_BASE_URL?.trim() || DEFAULT_BASE_URL,

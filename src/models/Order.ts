@@ -225,6 +225,7 @@ export interface IOrder extends Document {
   paymentStatus: PaymentStatus;
   fulfilmentStatus: FulfilmentStatus;
   stockAppliedAt?: Date;
+  couponAppliedAt?: Date;
   cancellationReason?: string;
   shipment?: IOrderShipment;
   stockRestorationState?: "NOT_APPLIED" | "PENDING" | "PARTIALLY_RESTORED" | "COMPLETED";
@@ -533,6 +534,7 @@ const OrderSchema = new Schema<IOrder>(
       poNumber: { type: String, trim: true },
     },
     stockAppliedAt: { type: Date },
+    couponAppliedAt: { type: Date },
     cancellationReason: { type: String },
     shipment: { type: OrderShipmentSchema, default: null },
     stockRestorationState: {

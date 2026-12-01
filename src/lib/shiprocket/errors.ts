@@ -129,3 +129,23 @@ export function classifyShiprocketHttpError(
   }
 }
 
+/**
+ * Maps Shiprocket domain errors to safe, meaningful HTTP status codes
+ * for Next.js API route responses.
+ */
+export function resolveShiprocketHttpStatus(err: unknown, fallbackStatus = 400): number {
+  if (err instanceof ShiprocketConfigError) {
+    return 500;
+  }
+  if (err instanceof ShiprocketServerError || err instanceof ShiprocketTimeoutError) {
+    return 502;
+  }
+  if (err instanceof ShiprocketError) {
+    const code = err.statusCode;
+    if (code >= 400 && code <= 599) {
+      return code;
+    }
+  }
+  return fallbackStatus;
+}
+

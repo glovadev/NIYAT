@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin-guard";
 import { connectToDatabase } from "@/lib/db/mongoose";
-import { cancelAwbShipment } from "@/lib/shiprocket";
+import { cancelAwbShipment, resolveShiprocketHttpStatus } from "@/lib/shiprocket";
 import { apiSuccess, apiError } from "@/lib/api/response";
 import { z } from "zod";
 
@@ -43,6 +43,6 @@ export async function POST(
     });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : "Failed to cancel AWB";
-    return apiError("AWB_CANCELLATION_FAILED", msg, 400);
+    return apiError("AWB_CANCELLATION_FAILED", msg, resolveShiprocketHttpStatus(error, 400));
   }
 }
