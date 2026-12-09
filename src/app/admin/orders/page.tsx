@@ -1825,6 +1825,23 @@ export default function AdminOrdersPage() {
                         </div>
                       )}
 
+                      {actionFeedback && (
+                        <div
+                          className={`p-3 rounded-lg border text-xs flex items-center gap-2 ${
+                            actionFeedback.type === "success"
+                              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                              : "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                          }`}
+                        >
+                          {actionFeedback.type === "success" ? (
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          ) : (
+                            <AlertCircle className="w-4 h-4 shrink-0" />
+                          )}
+                          <span>{actionFeedback.message}</span>
+                        </div>
+                      )}
+
                       {/* Courier Selection Cards */}
                       {couriers.length > 0 && (
                         <div className="space-y-2 pt-2 border-t border-slate-800">

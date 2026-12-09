@@ -66,6 +66,7 @@ export async function POST(
       : order.shipment?.parcel?.weightGrams || parsed.data.weightGrams;
 
     const result = await checkCourierServiceability({
+      shiprocketOrderId: order.shipment?.shiprocketOrderId,
       pickupPincode: parsed.data.pickupPincode,
       deliveryPincode: order.shippingAddress.postalCode,
       weightGrams: effectiveWeightGrams,

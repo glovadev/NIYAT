@@ -3,6 +3,7 @@ import { ShiprocketClient } from "./client";
 import { ShiprocketValidationError } from "./errors";
 
 export interface ServiceabilityQuery {
+  shiprocketOrderId?: number;
   pickupPincode?: string;
   deliveryPincode: string;
   weightGrams: number;
@@ -74,13 +75,20 @@ export async function checkCourierServiceability(
 
   const weightKg = (query.weightGrams / 1000).toFixed(3);
 
+  // When a Shiprocket order already exists, query order-scoped serviceability (`order_id`)
+  // so Shiprocket returns the exact assignable couriers for that order (e.g. Delhivery Surface)
+  // rather than generic PIN estimates that may be rejected during /courier/assign/awb.
+  const serviceabilityParams = query.shiprocketOrderId
+    ? { order_id: query.shiprocketOrderId }
+    : {
+        pickup_postcode: pickupPincode,
+        delivery_postcode: query.deliveryPincode,
+        weight: weightKg,
+        cod: query.cod ? 1 : 0,
+      };
+
   const raw = await client.get<ShiprocketServiceabilityApiData>("/courier/serviceability", {
-    params: {
-      pickup_postcode: pickupPincode,
-      delivery_postcode: query.deliveryPincode,
-      weight: weightKg,
-      cod: query.cod ? 1 : 0,
-    },
+    params: serviceabilityParams,
   });
 
   const available = raw.data?.available_courier_companies || [];
