@@ -2,6 +2,7 @@ import { Order } from "@/models/Order";
 import { WebhookEvent } from "@/models/WebhookEvent";
 import { reconcileShipment, ReconcileResult } from "./reconciliation";
 import { processShiprocketWebhook, ProcessWebhookResult } from "./webhook-processor";
+import { syncShipmentTracking } from "./operations";
 import { safeLog, safeWarn, safeError } from "./sanitize";
 
 export interface RecoveryReport {
@@ -11,10 +12,12 @@ export interface RecoveryReport {
   webhooksReprocessed: number;
   shipmentsReconciled: number;
   shipmentsRemainingInReview: number;
+  trackingSyncedCount: number;
   details: {
     recoveredEventIds: string[];
     failedEventIds: string[];
     reconciledOrders: Array<{ orderNumber: string; newState: string; reconciled: boolean }>;
+    trackingSyncedOrders: Array<{ orderNumber: string; newActivities: number; status: string }>;
   };
 }
 
@@ -111,6 +114,45 @@ export async function reconcileAmbiguousShipments(): Promise<
 }
 
 /**
+ * Rate-limited polling recovery for active shipments whose webhooks may have been delayed or missed.
+ * Queries at most 10 active in-flight AWB shipments not synced in the last 30 minutes.
+ */
+export async function syncActiveShipmentsMissingWebhooks(): Promise<
+  Array<{ orderNumber: string; newActivities: number; status: string }>
+> {
+  const staleSyncCutoff = new Date(Date.now() - 30 * 60 * 1000);
+  const activeOrders = await Order.find({
+    fulfilmentStatus: { $nin: ["DELIVERED", "CANCELLED", "RETURNED"] },
+    "shipment.awbCode": { $exists: true, $nin: [null, ""] },
+    "shipment.shipmentState": { $nin: ["RECONCILIATION_REQUIRED", "REASSIGNMENT_BLOCKED"] },
+    $or: [
+      { "shipment.lastSyncedAt": { $exists: false } },
+      { "shipment.lastSyncedAt": null },
+      { "shipment.lastSyncedAt": { $lt: staleSyncCutoff } },
+    ],
+  }).limit(10);
+
+  const synced: Array<{ orderNumber: string; newActivities: number; status: string }> = [];
+  for (const order of activeOrders) {
+    try {
+      const res = await syncShipmentTracking(String(order._id));
+      synced.push({
+        orderNumber: order.orderNumber,
+        newActivities: res.newActivitiesCount,
+        status: res.currentShippingStatus,
+      });
+    } catch (err: unknown) {
+      safeWarn(
+        "Recovery",
+        `Missed-webhook tracking sync skipped for ${order.orderNumber}: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
+  return synced;
+}
+
+/**
  * Master Logistics Recovery Job.
  * Idempotent, safe for periodic invocation (e.g. every 5–15 minutes).
  */
@@ -146,6 +188,9 @@ export async function runLogisticsRecoveryJob(): Promise<RecoveryReport> {
   const shipmentsReconciled = reconciliationOutcomes.filter((o) => o.reconciled).length;
   const shipmentsRemainingInReview = reconciliationOutcomes.filter((o) => !o.reconciled).length;
 
+  // 4. Sync active AWB shipments that missed recent webhook updates (rate-limited)
+  const trackingSyncedOrders = await syncActiveShipmentsMissingWebhooks();
+
   const report: RecoveryReport = {
     timestamp: new Date().toISOString(),
     leasesRecovered: recovered.length,
@@ -153,10 +198,12 @@ export async function runLogisticsRecoveryJob(): Promise<RecoveryReport> {
     webhooksReprocessed: reprocessedCount,
     shipmentsReconciled,
     shipmentsRemainingInReview,
+    trackingSyncedCount: trackingSyncedOrders.length,
     details: {
       recoveredEventIds: recovered,
       failedEventIds: failed,
       reconciledOrders: reconciliationOutcomes,
+      trackingSyncedOrders,
     },
   };
 

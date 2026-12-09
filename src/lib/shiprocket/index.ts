@@ -4,6 +4,8 @@ export * from "./config";
 export * from "./auth";
 export * from "./client";
 export * from "./sanitize";
+export * from "./shipment-init";
+export * from "./operation-logger";
 export * from "./lock";
 export * from "./serviceability";
 export * from "./operations";

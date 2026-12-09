@@ -9,6 +9,7 @@ export const dynamic = "force-dynamic";
 
 const assignAwbSchema = z.object({
   courierCompanyId: z.number().int().positive("A valid courier company ID is required"),
+  shippingChargeRupees: z.number().min(0).optional(),
 });
 
 export async function POST(
@@ -28,7 +29,9 @@ export async function POST(
       return apiError("VALIDATION_ERROR", parsed.error.errors[0]?.message || "Invalid courier ID", 400);
     }
 
-    const updatedOrder = await assignAwb(orderId, parsed.data.courierCompanyId);
+    const updatedOrder = await assignAwb(orderId, parsed.data.courierCompanyId, undefined, {
+      shippingChargeRupees: parsed.data.shippingChargeRupees,
+    });
 
     return apiSuccess({
       orderNumber: updatedOrder.orderNumber,

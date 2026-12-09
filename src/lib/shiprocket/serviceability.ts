@@ -13,10 +13,14 @@ export interface AvailableCourier {
   courierCompanyId: number;
   courierName: string;
   rate: number;
+  freightCharge?: number;
+  codCharges?: number;
   etd: string;
   estimatedDeliveryDays?: number;
   rating?: number;
   isSurface: boolean;
+  codAvailable: boolean;
+  prepaidAvailable: boolean;
   isRecommended: boolean;
 }
 
@@ -32,6 +36,9 @@ interface ShiprocketRawCourier {
   courier_company_id: number;
   courier_name: string;
   rate: number | string;
+  freight_charge?: number | string;
+  cod_charges?: number | string;
+  cod?: number | boolean;
   etd?: string;
   estimated_delivery_days?: string | number;
   rating?: number | string;
@@ -79,19 +86,41 @@ export async function checkCourierServiceability(
   const available = raw.data?.available_courier_companies || [];
   const recommendedId = raw.data?.recommended_courier_company_id;
 
-  const couriers: AvailableCourier[] = available.map((c) => ({
-    courierCompanyId: c.courier_company_id,
-    courierName: c.courier_name,
-    rate: typeof c.rate === "number" ? c.rate : parseFloat(String(c.rate)) || 0,
-    etd: c.etd || "2-5 days",
-    estimatedDeliveryDays:
-      typeof c.estimated_delivery_days === "number"
-        ? c.estimated_delivery_days
-        : parseInt(String(c.estimated_delivery_days || "0"), 10) || undefined,
-    rating: typeof c.rating === "number" ? c.rating : parseFloat(String(c.rating)) || undefined,
-    isSurface: Boolean(c.is_surface),
-    isRecommended: c.courier_company_id === recommendedId,
-  }));
+  const couriers: AvailableCourier[] = available.map((c) => {
+    const rateNum = typeof c.rate === "number" ? c.rate : parseFloat(String(c.rate)) || 0;
+    const freightNum =
+      c.freight_charge !== undefined
+        ? typeof c.freight_charge === "number"
+          ? c.freight_charge
+          : parseFloat(String(c.freight_charge)) || undefined
+        : undefined;
+    const codChargeNum =
+      c.cod_charges !== undefined
+        ? typeof c.cod_charges === "number"
+          ? c.cod_charges
+          : parseFloat(String(c.cod_charges)) || undefined
+        : undefined;
+    const codAvailable =
+      c.cod !== undefined ? Boolean(Number(c.cod)) : query.cod;
+
+    return {
+      courierCompanyId: c.courier_company_id,
+      courierName: c.courier_name,
+      rate: rateNum,
+      freightCharge: freightNum,
+      codCharges: codChargeNum,
+      etd: c.etd || "2-5 days",
+      estimatedDeliveryDays:
+        typeof c.estimated_delivery_days === "number"
+          ? c.estimated_delivery_days
+          : parseInt(String(c.estimated_delivery_days || "0"), 10) || undefined,
+      rating: typeof c.rating === "number" ? c.rating : parseFloat(String(c.rating)) || undefined,
+      isSurface: Boolean(c.is_surface),
+      codAvailable,
+      prepaidAvailable: true,
+      isRecommended: c.courier_company_id === recommendedId,
+    };
+  });
 
   // Sort: Recommended courier first, then lowest rate
   couriers.sort((a, b) => {

@@ -2,7 +2,11 @@ import { NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin-guard";
 import { connectToDatabase } from "@/lib/db/mongoose";
 import { Order } from "@/models/Order";
-import { checkCourierServiceability, resolveShiprocketHttpStatus } from "@/lib/shiprocket";
+import {
+  checkCourierServiceability,
+  ensureOrderShipmentInitialized,
+  resolveShiprocketHttpStatus,
+} from "@/lib/shiprocket";
 import { apiSuccess, apiError } from "@/lib/api/response";
 import { z } from "zod";
 
@@ -44,6 +48,7 @@ export async function POST(
       ["IDLE", "FAILED"].includes(currentState) && !order.shipment?.shiprocketOrderId;
 
     if (canModifyParcel) {
+      await ensureOrderShipmentInitialized(orderId);
       await Order.findByIdAndUpdate(orderId, {
         $set: {
           "shipment.parcel": {

@@ -1,4 +1,4 @@
-import { Order, IOrder, IOrderParcelSpecs } from "@/models/Order";
+import { Order, IOrder, IOrderParcelSpecs, FulfilmentStatus, IOrderTrackingActivity } from "@/models/Order";
 import { getShiprocketConfig } from "./config";
 import { ShiprocketClient } from "./client";
 import {
@@ -13,6 +13,14 @@ import {
   ShiprocketValidationError,
 } from "./errors";
 import { safeLog, safeError } from "./sanitize";
+import { ensureOrderShipmentInitialized } from "./shipment-init";
+import {
+  createCorrelationId,
+  extractShiprocketResponseError,
+  classifyShiprocketActionableError,
+  recordShiprocketOperationLog,
+} from "./operation-logger";
+import { generateDeterministicScanKey } from "./webhook-types";
 
 export interface CreateShiprocketOrderResponse {
   order_id: number;
@@ -27,34 +35,42 @@ export interface CreateShiprocketOrderResponse {
 
 export interface AssignAwbResponse {
   awb_assign_status: number;
-  response: {
-    data: {
-      awb_code: string;
-      courier_company_id: number;
-      courier_name: string;
-      shipment_id: number;
+  message?: string;
+  response?: {
+    data?: {
+      awb_code?: string;
+      awb_assign_error?: string;
+      courier_company_id?: number;
+      courier_name?: string;
+      shipment_id?: number;
+      error?: string;
+      message?: string;
     };
   };
 }
 
 export interface GenerateLabelResponse {
   label_created: number;
-  label_url: string;
+  label_url?: string;
   response?: string;
+  message?: string;
 }
 
 export interface SchedulePickupResponse {
   pickup_status: number;
-  response: {
-    pickup_token_number: string;
+  message?: string;
+  response?: {
+    pickup_token_number?: string;
     pickup_scheduled_date?: string;
     data?: string;
+    message?: string;
   };
 }
 
 export interface GenerateManifestResponse {
   status: number;
-  manifest_url: string;
+  manifest_url?: string;
+  message?: string;
 }
 
 export interface PrintManifestResponse {
@@ -290,7 +306,57 @@ export async function createShiprocketOrder(
     );
   }
 
-  // 6. Validate Shiprocket configuration, pickup location, and financials BEFORE acquiring lock
+  // 6. Validate customer contact, shipping address, parcel dimensions, config, pickup location, and financials BEFORE acquiring lock
+  const recipientName = (
+    candidateOrder.shippingAddress?.recipientName ||
+    candidateOrder.customer?.name ||
+    ""
+  ).trim();
+  if (!recipientName) {
+    throw new ShiprocketValidationError("Customer or recipient name is required to create a shipment", 400);
+  }
+
+  const rawPhone = (candidateOrder.shippingAddress?.phone || candidateOrder.customer?.phone || "").replace(/\D/g, "");
+  if (rawPhone.length < 10) {
+    throw new ShiprocketValidationError("A valid 10-digit customer phone number is required to create a shipment", 400);
+  }
+
+  if (
+    !candidateOrder.shippingAddress?.addressLine1?.trim() ||
+    !candidateOrder.shippingAddress?.city?.trim() ||
+    !candidateOrder.shippingAddress?.state?.trim()
+  ) {
+    throw new ShiprocketValidationError(
+      "Complete shipping address (street address, city, and state) is required to create a shipment",
+      400
+    );
+  }
+
+  if (!/^\d{6}$/.test((candidateOrder.shippingAddress?.postalCode || "").trim())) {
+    throw new ShiprocketValidationError(
+      "A valid 6-digit Indian delivery PIN code is required to create a shipment",
+      400
+    );
+  }
+
+  if (
+    !parcel ||
+    !Number.isFinite(parcel.weightGrams) ||
+    parcel.weightGrams < 10 ||
+    parcel.weightGrams > 50000 ||
+    !Number.isFinite(parcel.lengthCm) ||
+    parcel.lengthCm < 0.5 ||
+    !Number.isFinite(parcel.breadthCm) ||
+    parcel.breadthCm < 0.5 ||
+    !Number.isFinite(parcel.heightCm) ||
+    parcel.heightCm < 0.5
+  ) {
+    throw new ShiprocketValidationError(
+      "Valid parcel weight (10g–50,000g) and dimensions (L/B/H >= 0.5cm) are required",
+      400
+    );
+  }
+
   const config = getShiprocketConfig();
   const pickupLocation = pickupLocationOverride?.trim() || config.defaultPickupLocation;
   if (!pickupLocation) {
@@ -309,12 +375,13 @@ export async function createShiprocketOrder(
   }
 
   const order = lock.order!;
+  const correlationId = createCorrelationId("CREATE_ORDER");
 
   const payload = {
     order_id: order.orderNumber,
     order_date: formatShiprocketDate(order.createdAt || new Date()),
     pickup_location: pickupLocation,
-    billing_customer_name: order.shippingAddress?.recipientName || order.customer.name,
+    billing_customer_name: recipientName,
     billing_last_name: "",
     billing_address: order.shippingAddress.addressLine1,
     billing_address_2: order.shippingAddress.addressLine2 || "",
@@ -323,7 +390,7 @@ export async function createShiprocketOrder(
     billing_state: order.shippingAddress.state,
     billing_country: "India",
     billing_email: order.customer.email || "customer@niyat.in",
-    billing_phone: order.shippingAddress?.phone || order.customer.phone,
+    billing_phone: rawPhone.slice(-10),
     shipping_is_billing: true,
     order_items: financials.orderItems,
     payment_method: order.paymentMethod === "COD" ? "COD" : "Prepaid",
@@ -337,10 +404,16 @@ export async function createShiprocketOrder(
   };
 
   try {
-    safeLog("Operations", `Creating Shiprocket order for ${order.orderNumber}`);
+    safeLog("Operations", `Creating Shiprocket order for ${order.orderNumber} (corr: ${correlationId})`);
     const res = await client.post<CreateShiprocketOrderResponse>("/orders/create/adhoc", payload, {
       allowRetry: false, // Strict: never retry order creation mutations
     });
+
+    if (!res?.order_id || !res?.shipment_id) {
+      const rawErr = extractShiprocketResponseError(res) || "Shiprocket did not return order_id or shipment_id";
+      const classified = classifyShiprocketActionableError("CREATE_ORDER", rawErr, 502);
+      throw new ShiprocketValidationError(classified.message, classified.httpStatus, "/orders/create/adhoc", res);
+    }
 
     const autoAssignedAwb = res.awb_code || undefined;
     const nextState = autoAssignedAwb ? "AWB_ASSIGNED" : "ORDER_CREATED";
@@ -350,6 +423,7 @@ export async function createShiprocketOrder(
       shiprocketShipmentId: res.shipment_id,
       pickupLocation,
       parcel,
+      lastSyncedAt: new Date(),
       currentShippingStatus: autoAssignedAwb ? "AWB Assigned" : "Order Created in Shiprocket",
       currentStatusCode: res.status_code || 0,
       awbCode: autoAssignedAwb,
@@ -364,6 +438,24 @@ export async function createShiprocketOrder(
         : {}),
     });
 
+    await recordShiprocketOperationLog(orderId, {
+      operationName: "CREATE_ORDER",
+      orderId,
+      shiprocketOrderId: res.order_id,
+      shiprocketShipmentId: res.shipment_id,
+      correlationId,
+      attemptCount: 1,
+      httpStatus: 200,
+      rawResponse: {
+        order_id: res.order_id,
+        shipment_id: res.shipment_id,
+        status: res.status,
+        status_code: res.status_code,
+        awb_code: autoAssignedAwb || null,
+      },
+      result: "SUCCESS",
+    });
+
     return updated!;
   } catch (err: unknown) {
     if (err instanceof ShiprocketTimeoutError) {
@@ -374,13 +466,40 @@ export async function createShiprocketOrder(
         "CREATE_ORDER",
         err.message
       );
+      await recordShiprocketOperationLog(orderId, {
+        operationName: "CREATE_ORDER",
+        orderId,
+        correlationId,
+        attemptCount: 1,
+        httpStatus: 504,
+        failureReason: err.message,
+        result: "TIMEOUT",
+      });
       return reconciledOrder!;
     }
 
-    const errorMsg = err instanceof Error ? err.message : String(err);
-    safeError("Operations", `Order creation failed for ${order.orderNumber}: ${errorMsg}`);
-    await markShipmentFailed(orderId, lock.operationId, "CREATE_ORDER", errorMsg);
-    throw err instanceof ShiprocketError ? err : new ShiprocketValidationError(errorMsg, 400);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const classified = classifyShiprocketActionableError(
+      "CREATE_ORDER",
+      rawMsg,
+      err instanceof ShiprocketError ? err.statusCode : 400
+    );
+    safeError("Operations", `Order creation failed for ${order.orderNumber}: ${classified.message}`);
+    await markShipmentFailed(orderId, lock.operationId, "CREATE_ORDER", classified.message);
+    await recordShiprocketOperationLog(orderId, {
+      operationName: "CREATE_ORDER",
+      orderId,
+      correlationId,
+      attemptCount: 1,
+      httpStatus: err instanceof ShiprocketError ? err.statusCode : classified.httpStatus,
+      failureReason: classified.message,
+      rawResponse: err instanceof ShiprocketError ? err.details : undefined,
+      result: "FAILED",
+    });
+    if (err instanceof ShiprocketError) {
+      throw new ShiprocketValidationError(classified.message, classified.httpStatus, err.endpoint, err.details);
+    }
+    throw new ShiprocketValidationError(classified.message, classified.httpStatus);
   }
 }
 
@@ -396,8 +515,16 @@ export async function createShiprocketOrder(
 export async function assignAwb(
   orderId: string,
   courierCompanyId: number,
-  client: ShiprocketClient = new ShiprocketClient()
+  client: ShiprocketClient = new ShiprocketClient(),
+  options?: { shippingChargeRupees?: number }
 ): Promise<IOrder> {
+  if (!Number.isInteger(courierCompanyId) || courierCompanyId <= 0) {
+    throw new ShiprocketValidationError(
+      "AWB assignment failed: Invalid courier partner ID. Run serviceability check to select a valid courier.",
+      400
+    );
+  }
+
   const currentOrder = await Order.findById(orderId);
   if (!currentOrder || !currentOrder.shipment) {
     throw new ShiprocketValidationError("Shipment has not been initialized for this order", 400);
@@ -425,7 +552,7 @@ export async function assignAwb(
 
   if (currentOrder.shipment.awbCode) {
     throw new ShiprocketValidationError(
-      `AWB (${currentOrder.shipment.awbCode}) is already assigned to this shipment`,
+      `Shipment already has an AWB (${currentOrder.shipment.awbCode}) — AWB is already assigned. Refresh shipment details instead of assigning again.`,
       409
     );
   }
@@ -446,29 +573,69 @@ export async function assignAwb(
     throw new ShiprocketValidationError(lock.error || "Could not acquire AWB assignment lock", 409);
   }
 
+  const correlationId = createCorrelationId("ASSIGN_AWB");
+
   try {
-    safeLog("Operations", `Assigning courier ${courierCompanyId} to shipment ${shipmentId}`);
+    safeLog("Operations", `Assigning courier ${courierCompanyId} to shipment ${shipmentId} (corr: ${correlationId})`);
     const res = await client.post<AssignAwbResponse>("/courier/assign/awb", {
       shipment_id: shipmentId,
       courier_id: courierCompanyId,
     });
 
-    const data = res.response?.data;
-    if (!data?.awb_code) {
-      throw new ShiprocketValidationError("Shiprocket did not return an AWB code in assignment response", 502);
+    const data = res?.response?.data;
+    const rawAwbError = extractShiprocketResponseError(res);
+    const awbCode = typeof data?.awb_code === "string" ? data.awb_code.trim() : "";
+
+    // CRITICAL: Never treat HTTP 200 without an actual AWB number (or with awb_assign_status === 0) as success
+    if (!res || res.awb_assign_status === 0 || !awbCode) {
+      const reason =
+        rawAwbError || "Shiprocket did not return an AWB code in assignment response";
+      const classified = classifyShiprocketActionableError(
+        "ASSIGN_AWB",
+        reason,
+        rawAwbError ? 422 : 502
+      );
+      throw new ShiprocketValidationError(
+        classified.message,
+        classified.httpStatus,
+        "/courier/assign/awb",
+        res
+      );
     }
 
-    const trackingUrl = buildShiprocketTrackingUrl(data.awb_code);
+    const trackingUrl = buildShiprocketTrackingUrl(awbCode);
+    const courierName = data?.courier_name || "Assigned Courier";
 
     const updated = await releaseShipmentLock(orderId, lock.operationId, "AWB_ASSIGNED", {
-      awbCode: data.awb_code,
-      courierCompanyId: data.courier_company_id || courierCompanyId,
-      courierName: data.courier_name,
-      carrier: data.courier_name,
-      trackingNumber: data.awb_code,
+      awbCode,
+      courierCompanyId: data?.courier_company_id || courierCompanyId,
+      courierName,
+      carrier: courierName,
+      trackingNumber: awbCode,
       trackingUrl,
+      lastSyncedAt: new Date(),
+      ...(typeof options?.shippingChargeRupees === "number" && options.shippingChargeRupees >= 0
+        ? { shippingChargeRupees: options.shippingChargeRupees }
+        : {}),
       currentShippingStatus: "AWB Assigned",
       currentStatusCode: 1,
+    });
+
+    await recordShiprocketOperationLog(orderId, {
+      operationName: "ASSIGN_AWB",
+      orderId,
+      shiprocketOrderId: currentOrder.shipment.shiprocketOrderId,
+      shiprocketShipmentId: shipmentId,
+      correlationId,
+      attemptCount: 1,
+      httpStatus: 200,
+      rawResponse: {
+        awb_assign_status: res.awb_assign_status,
+        awb_code: awbCode,
+        courier_company_id: data?.courier_company_id || courierCompanyId,
+        courier_name: courierName,
+      },
+      result: "SUCCESS",
     });
 
     return updated!;
@@ -476,12 +643,53 @@ export async function assignAwb(
     if (err instanceof ShiprocketTimeoutError) {
       safeError("Operations", `AWB assignment timed out for ${currentOrder.orderNumber}. Marking RECONCILIATION_REQUIRED.`);
       const reconciled = await markReconciliationRequired(orderId, lock.operationId, "ASSIGN_AWB", err.message);
+      await recordShiprocketOperationLog(orderId, {
+        operationName: "ASSIGN_AWB",
+        orderId,
+        shiprocketOrderId: currentOrder.shipment.shiprocketOrderId,
+        shiprocketShipmentId: shipmentId,
+        correlationId,
+        attemptCount: 1,
+        httpStatus: 504,
+        failureReason: err.message,
+        result: "TIMEOUT",
+      });
       return reconciled!;
     }
 
-    const errorMsg = err instanceof Error ? err.message : String(err);
-    await markShipmentFailed(orderId, lock.operationId, "ASSIGN_AWB", errorMsg);
-    throw err instanceof ShiprocketError ? err : new ShiprocketValidationError(errorMsg, 400);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const classified =
+      err instanceof ShiprocketValidationError && rawMsg.startsWith("AWB assignment failed")
+        ? { message: rawMsg, httpStatus: err.statusCode }
+        : classifyShiprocketActionableError(
+            "ASSIGN_AWB",
+            rawMsg,
+            err instanceof ShiprocketError ? err.statusCode : 400
+          );
+
+    await markShipmentFailed(orderId, lock.operationId, "ASSIGN_AWB", classified.message);
+    await recordShiprocketOperationLog(orderId, {
+      operationName: "ASSIGN_AWB",
+      orderId,
+      shiprocketOrderId: currentOrder.shipment.shiprocketOrderId,
+      shiprocketShipmentId: shipmentId,
+      correlationId,
+      attemptCount: 1,
+      httpStatus: err instanceof ShiprocketError ? err.statusCode : classified.httpStatus,
+      failureReason: classified.message,
+      rawResponse: err instanceof ShiprocketError ? err.details : undefined,
+      result: "FAILED",
+    });
+
+    if (err instanceof ShiprocketError && !(err instanceof ShiprocketValidationError) && classified.httpStatus >= 500) {
+      throw err;
+    }
+    throw new ShiprocketValidationError(
+      classified.message,
+      classified.httpStatus,
+      err instanceof ShiprocketError ? err.endpoint : "/courier/assign/awb",
+      err instanceof ShiprocketError ? err.details : undefined
+    );
   }
 }
 
@@ -530,31 +738,70 @@ export async function generateShippingLabel(
     throw new ShiprocketValidationError(lock.error || "Could not acquire label generation lock", 409);
   }
 
+  const correlationId = createCorrelationId("GENERATE_LABEL");
+
   try {
-    safeLog("Operations", `Generating label for shipment ${shipmentId}`);
+    safeLog("Operations", `Generating label for shipment ${shipmentId} (corr: ${correlationId})`);
     const res = await client.post<GenerateLabelResponse>("/courier/generate/label", {
       shipment_id: [shipmentId],
     });
 
-    if (!res.label_url) {
-      throw new ShiprocketValidationError("Shiprocket did not return a label URL", 502);
+    if (!res || res.label_created === 0 || !res.label_url) {
+      const reason = extractShiprocketResponseError(res) || "Shiprocket did not return a label URL";
+      const classified = classifyShiprocketActionableError("GENERATE_LABEL", reason, 502);
+      throw new ShiprocketValidationError(classified.message, classified.httpStatus, "/courier/generate/label", res);
     }
 
     const updated = await releaseShipmentLock(orderId, lock.operationId, "LABEL_GENERATED", {
       labelUrl: res.label_url,
+      lastSyncedAt: new Date(),
       currentShippingStatus: "Label Generated",
       currentStatusCode: 2,
+    });
+
+    await recordShiprocketOperationLog(orderId, {
+      operationName: "GENERATE_LABEL",
+      orderId,
+      shiprocketOrderId: currentOrder.shipment.shiprocketOrderId,
+      shiprocketShipmentId: shipmentId,
+      correlationId,
+      attemptCount: 1,
+      httpStatus: 200,
+      rawResponse: { label_created: res.label_created, hasLabelUrl: true },
+      result: "SUCCESS",
     });
 
     return updated!;
   } catch (err: unknown) {
     if (err instanceof ShiprocketTimeoutError) {
       const reconciled = await markReconciliationRequired(orderId, lock.operationId, "GENERATE_LABEL", err.message);
+      await recordShiprocketOperationLog(orderId, {
+        operationName: "GENERATE_LABEL",
+        orderId,
+        shiprocketOrderId: currentOrder.shipment.shiprocketOrderId,
+        shiprocketShipmentId: shipmentId,
+        correlationId,
+        attemptCount: 1,
+        httpStatus: 504,
+        failureReason: err.message,
+        result: "TIMEOUT",
+      });
       return reconciled!;
     }
 
     const errorMsg = err instanceof Error ? err.message : String(err);
     await markShipmentFailed(orderId, lock.operationId, "GENERATE_LABEL", errorMsg);
+    await recordShiprocketOperationLog(orderId, {
+      operationName: "GENERATE_LABEL",
+      orderId,
+      shiprocketOrderId: currentOrder.shipment.shiprocketOrderId,
+      shiprocketShipmentId: shipmentId,
+      correlationId,
+      attemptCount: 1,
+      httpStatus: err instanceof ShiprocketError ? err.statusCode : 400,
+      failureReason: errorMsg,
+      result: "FAILED",
+    });
     throw err instanceof ShiprocketError ? err : new ShiprocketValidationError(errorMsg, 400);
   }
 }
@@ -613,8 +860,10 @@ export async function scheduleCourierPickup(
     throw new ShiprocketValidationError(lock.error || "Could not acquire pickup scheduling lock", 409);
   }
 
+  const correlationId = createCorrelationId("SCHEDULE_PICKUP");
+
   try {
-    safeLog("Operations", `Scheduling pickup for shipment ${shipmentId}`);
+    safeLog("Operations", `Scheduling pickup for shipment ${shipmentId} (corr: ${correlationId})`);
     const pickupPayload: { shipment_id: number[]; pickup_date?: string[] } = {
       shipment_id: [shipmentId],
     };
@@ -624,29 +873,87 @@ export async function scheduleCourierPickup(
 
     const res = await client.post<SchedulePickupResponse>("/courier/generate/pickup", pickupPayload);
 
-    const tokenNumber = res.response?.pickup_token_number;
+    const rawPickupError = extractShiprocketResponseError(res);
+    const alreadyScheduled = Boolean(
+      rawPickupError &&
+        (rawPickupError.toLowerCase().includes("already") ||
+          rawPickupError.toLowerCase().includes("in pickup queue"))
+    );
+
+    if (res?.pickup_status === 0 && !alreadyScheduled) {
+      const classified = classifyShiprocketActionableError(
+        "SCHEDULE_PICKUP",
+        rawPickupError || "Shiprocket rejected pickup scheduling request",
+        422
+      );
+      throw new ShiprocketValidationError(classified.message, classified.httpStatus, "/courier/generate/pickup", res);
+    }
+
+    const tokenNumber =
+      res.response?.pickup_token_number ||
+      currentOrder.shipment.pickupTokenNumber ||
+      (alreadyScheduled ? "ALREADY_SCHEDULED" : undefined);
     const scheduledDate = res.response?.pickup_scheduled_date
       ? new Date(res.response.pickup_scheduled_date)
       : trimmedDate
       ? new Date(`${trimmedDate}T00:00:00.000Z`)
-      : new Date();
+      : currentOrder.shipment.pickupScheduledDate || new Date();
 
     const updated = await releaseShipmentLock(orderId, lock.operationId, "PICKUP_SCHEDULED", {
       pickupTokenNumber: tokenNumber,
       pickupScheduledDate: scheduledDate,
+      lastSyncedAt: new Date(),
       currentShippingStatus: "Pickup Scheduled",
       currentStatusCode: 3,
+    });
+
+    await recordShiprocketOperationLog(orderId, {
+      operationName: "SCHEDULE_PICKUP",
+      orderId,
+      shiprocketOrderId: currentOrder.shipment.shiprocketOrderId,
+      shiprocketShipmentId: shipmentId,
+      correlationId,
+      attemptCount: 1,
+      httpStatus: 200,
+      rawResponse: {
+        pickup_status: res.pickup_status,
+        pickup_token_number: tokenNumber || null,
+        alreadyScheduled,
+      },
+      result: "SUCCESS",
     });
 
     return updated!;
   } catch (err: unknown) {
     if (err instanceof ShiprocketTimeoutError) {
       const reconciled = await markReconciliationRequired(orderId, lock.operationId, "SCHEDULE_PICKUP", err.message);
+      await recordShiprocketOperationLog(orderId, {
+        operationName: "SCHEDULE_PICKUP",
+        orderId,
+        shiprocketOrderId: currentOrder.shipment.shiprocketOrderId,
+        shiprocketShipmentId: shipmentId,
+        correlationId,
+        attemptCount: 1,
+        httpStatus: 504,
+        failureReason: err.message,
+        result: "TIMEOUT",
+      });
       return reconciled!;
     }
 
     const errorMsg = err instanceof Error ? err.message : String(err);
     await markShipmentFailed(orderId, lock.operationId, "SCHEDULE_PICKUP", errorMsg);
+    await recordShiprocketOperationLog(orderId, {
+      operationName: "SCHEDULE_PICKUP",
+      orderId,
+      shiprocketOrderId: currentOrder.shipment.shiprocketOrderId,
+      shiprocketShipmentId: shipmentId,
+      correlationId,
+      attemptCount: 1,
+      httpStatus: err instanceof ShiprocketError ? err.statusCode : 400,
+      failureReason: errorMsg,
+      result: "FAILED",
+    });
     throw err instanceof ShiprocketError ? err : new ShiprocketValidationError(errorMsg, 400);
   }
 }
@@ -700,31 +1007,72 @@ export async function generateManifest(
     throw new ShiprocketValidationError(lock.error || "Could not acquire manifest generation lock", 409);
   }
 
+  const correlationId = createCorrelationId("GENERATE_MANIFEST");
+
   try {
-    safeLog("Operations", `Generating manifest for shipment ${shipmentId}`);
+    safeLog("Operations", `Generating manifest for shipment ${shipmentId} (corr: ${correlationId})`);
     const res = await client.post<GenerateManifestResponse>("/manifests/generate", {
       shipment_id: [shipmentId],
     });
 
-    if (!res.manifest_url) {
-      throw new ShiprocketValidationError("Shiprocket did not return a manifest URL", 502);
+    if (!res || res.status === 0 || !res.manifest_url) {
+      const reason = extractShiprocketResponseError(res) || "Shiprocket did not return a manifest URL";
+      const classified = classifyShiprocketActionableError("GENERATE_MANIFEST", reason, 502);
+      throw new ShiprocketValidationError(classified.message, classified.httpStatus, "/manifests/generate", res);
     }
 
+    // Strict Rule: Generating a manifest sets shipmentState = LOGISTICS_READY only;
+    // it NEVER marks order.fulfilmentStatus = SHIPPED (actual courier pickup/transit scans do that).
     const updated = await releaseShipmentLock(orderId, lock.operationId, "LOGISTICS_READY", {
       manifestUrl: res.manifest_url,
+      lastSyncedAt: new Date(),
       currentShippingStatus: "Manifest Generated - Ready for Handover",
       currentStatusCode: 3,
+    });
+
+    await recordShiprocketOperationLog(orderId, {
+      operationName: "GENERATE_MANIFEST",
+      orderId,
+      shiprocketOrderId: currentOrder.shipment.shiprocketOrderId,
+      shiprocketShipmentId: shipmentId,
+      correlationId,
+      attemptCount: 1,
+      httpStatus: 200,
+      rawResponse: { status: res.status, hasManifestUrl: true },
+      result: "SUCCESS",
     });
 
     return updated!;
   } catch (err: unknown) {
     if (err instanceof ShiprocketTimeoutError) {
       const reconciled = await markReconciliationRequired(orderId, lock.operationId, "GENERATE_MANIFEST", err.message);
+      await recordShiprocketOperationLog(orderId, {
+        operationName: "GENERATE_MANIFEST",
+        orderId,
+        shiprocketOrderId: currentOrder.shipment.shiprocketOrderId,
+        shiprocketShipmentId: shipmentId,
+        correlationId,
+        attemptCount: 1,
+        httpStatus: 504,
+        failureReason: err.message,
+        result: "TIMEOUT",
+      });
       return reconciled!;
     }
 
     const errorMsg = err instanceof Error ? err.message : String(err);
     await markShipmentFailed(orderId, lock.operationId, "GENERATE_MANIFEST", errorMsg);
+    await recordShiprocketOperationLog(orderId, {
+      operationName: "GENERATE_MANIFEST",
+      orderId,
+      shiprocketOrderId: currentOrder.shipment.shiprocketOrderId,
+      shiprocketShipmentId: shipmentId,
+      correlationId,
+      attemptCount: 1,
+      httpStatus: err instanceof ShiprocketError ? err.statusCode : 400,
+      failureReason: errorMsg,
+      result: "FAILED",
+    });
     throw err instanceof ShiprocketError ? err : new ShiprocketValidationError(errorMsg, 400);
   }
 }
@@ -760,5 +1108,236 @@ export async function printManifest(
   }
 
   return { manifestUrl: res.manifest_url };
+}
+
+interface ShiprocketTrackingApiResponse {
+  tracking_data?: {
+    track_status?: number;
+    shipment_status?: number;
+    shipment_track?: Array<{
+      id?: number;
+      awb_code?: string;
+      courier_company_id?: number;
+      shipment_id?: number;
+      order_id?: number;
+      pickup_date?: string;
+      delivered_date?: string;
+      current_status?: string;
+      edd?: string;
+      courier_name?: string;
+    }>;
+    shipment_track_activities?: Array<{
+      date?: string;
+      status?: string;
+      activity?: string;
+      location?: string;
+      "sr-status"?: string | number;
+      "sr-status-label"?: string;
+    }>;
+    track_url?: string;
+    etd?: string;
+    error?: string;
+  };
+}
+
+const SYNC_FULFILMENT_RANK: Record<string, number> = {
+  PENDING_PAYMENT: 0,
+  CONFIRMED: 1,
+  PROCESSING: 2,
+  PACKED: 3,
+  SHIPPED: 4,
+  OUT_FOR_DELIVERY: 5,
+  DELIVERED: 6,
+};
+
+/**
+ * 7. Live Shipment Tracking Sync (On-demand Refresh & Missed-Webhook Recovery)
+ * Fetches live status & checkpoints from Shiprocket, deduplicates scans,
+ * updates tracking fields monotonically, and never auto-marks COD orders as PAID.
+ */
+export async function syncShipmentTracking(
+  orderId: string,
+  client: ShiprocketClient = new ShiprocketClient()
+): Promise<{
+  order: IOrder;
+  newActivitiesCount: number;
+  currentShippingStatus: string;
+  lastSyncedAt: Date;
+}> {
+  const order = await Order.findById(orderId);
+  if (!order) {
+    throw new ShiprocketValidationError("Order not found", 404);
+  }
+
+  const awbCode = order.shipment?.awbCode?.trim();
+  const shipmentId = order.shipment?.shiprocketShipmentId;
+  if (!awbCode && !shipmentId) {
+    throw new ShiprocketValidationError(
+      "Cannot sync tracking before a Shiprocket shipment or AWB exists for this order.",
+      400
+    );
+  }
+
+  const correlationId = createCorrelationId("SYNC_TRACKING");
+  const endpoint = awbCode
+    ? `/courier/track/awb/${encodeURIComponent(awbCode)}`
+    : `/courier/track/shipment/${shipmentId}`;
+
+  try {
+    const res = await client.get<ShiprocketTrackingApiResponse>(endpoint);
+    const trackingData = res?.tracking_data;
+    const now = new Date();
+
+    if (!trackingData) {
+      throw new ShiprocketValidationError("Shiprocket tracking API returned an empty response", 502, endpoint, res);
+    }
+
+    const trackRow = trackingData.shipment_track?.[0];
+    const statusId =
+      typeof trackingData.shipment_status === "number"
+        ? trackingData.shipment_status
+        : undefined;
+    const rawCurrentStatus =
+      trackRow?.current_status?.trim() ||
+      order.shipment?.currentShippingStatus ||
+      "Tracking Synced";
+
+    const existingActivities: IOrderTrackingActivity[] = order.shipment?.trackingActivities || [];
+    const existingKeys = new Set(existingActivities.map((a) => a.scanKey));
+    const newActivities: IOrderTrackingActivity[] = [];
+
+    const rawActivities = Array.isArray(trackingData.shipment_track_activities)
+      ? trackingData.shipment_track_activities
+      : [];
+
+    for (const scan of rawActivities) {
+      const keyRes = generateDeterministicScanKey(awbCode || String(shipmentId || ""), scan);
+      if (!keyRes.isIncomplete && keyRes.scanKey && !existingKeys.has(keyRes.scanKey)) {
+        existingKeys.add(keyRes.scanKey);
+        newActivities.push({
+          scanKey: keyRes.scanKey,
+          date: scan.date!,
+          status: scan.status || scan["sr-status-label"] || rawCurrentStatus,
+          activity: scan.activity || scan.status || "Tracking Update",
+          location: scan.location || "",
+          srStatusCode: scan["sr-status"] != null ? Number(scan["sr-status"]) : statusId,
+        });
+      }
+    }
+
+    const setUpdates: Record<string, unknown> = {
+      "shipment.lastSyncedAt": now,
+      "shipment.currentShippingStatus": rawCurrentStatus,
+    };
+
+    if (statusId !== undefined) {
+      setUpdates["shipment.currentStatusCode"] = statusId;
+    }
+
+    const etdStr = trackingData.etd || trackRow?.edd;
+    if (etdStr) {
+      const parsedEtd = new Date(etdStr);
+      if (!isNaN(parsedEtd.getTime())) {
+        setUpdates["shipment.estimatedDeliveryDate"] = parsedEtd;
+      }
+    }
+
+    if (trackingData.track_url && /^https?:\/\//i.test(trackingData.track_url)) {
+      setUpdates["shipment.trackingUrl"] = trackingData.track_url;
+    }
+
+    if (trackRow?.courier_name && !order.shipment?.courierName) {
+      setUpdates["shipment.courierName"] = trackRow.courier_name;
+      setUpdates["shipment.carrier"] = trackRow.courier_name;
+    }
+
+    // Monotonic fulfilment progression based on official Shiprocket status IDs
+    const currentFulfilment = order.fulfilmentStatus;
+    const currentRank = SYNC_FULFILMENT_RANK[currentFulfilment] ?? 0;
+    let targetFulfilment: FulfilmentStatus | undefined;
+
+    if (statusId === 7 && currentRank < SYNC_FULFILMENT_RANK.DELIVERED) {
+      targetFulfilment = "DELIVERED";
+      setUpdates["shipment.deliveredAt"] = trackRow?.delivered_date
+        ? new Date(trackRow.delivered_date)
+        : now;
+    } else if (statusId === 19 && currentRank < SYNC_FULFILMENT_RANK.OUT_FOR_DELIVERY) {
+      targetFulfilment = "OUT_FOR_DELIVERY";
+    } else if ((statusId === 6 || statusId === 18) && currentRank < SYNC_FULFILMENT_RANK.SHIPPED) {
+      targetFulfilment = "SHIPPED";
+      if (!order.shipment?.shippedAt) {
+        setUpdates["shipment.shippedAt"] = trackRow?.pickup_date
+          ? new Date(trackRow.pickup_date)
+          : now;
+      }
+    } else if (statusId === 10 && currentFulfilment !== "DELIVERED") {
+      targetFulfilment = "RETURNED";
+      setUpdates["shipment.requiresReview"] = true;
+      setUpdates["shipment.reviewCategory"] = "CARRIER_EXCEPTION";
+      setUpdates["shipment.reviewReason"] = "Package returned to warehouse (RTO Delivered via tracking sync)";
+    }
+
+    const updateQuery: Record<string, unknown> = { $set: setUpdates };
+    if (newActivities.length > 0) {
+      updateQuery.$addToSet = {
+        "shipment.trackingActivities": { $each: newActivities },
+      };
+    }
+
+    if (targetFulfilment && targetFulfilment !== currentFulfilment) {
+      setUpdates["fulfilmentStatus"] = targetFulfilment;
+      updateQuery.$push = {
+        statusHistory: {
+          type: "FULFILMENT",
+          from: currentFulfilment,
+          to: targetFulfilment,
+          actorType: "SYSTEM",
+          actorId: correlationId,
+          reason: `Shiprocket tracking sync: ${rawCurrentStatus} (Status ID: ${statusId ?? "N/A"})`,
+          at: now,
+        },
+      };
+    }
+
+    await ensureOrderShipmentInitialized(orderId);
+    const updatedOrder = await Order.findByIdAndUpdate(orderId, updateQuery, { new: true });
+
+    await recordShiprocketOperationLog(orderId, {
+      operationName: "SYNC_TRACKING",
+      orderId,
+      shiprocketOrderId: order.shipment?.shiprocketOrderId,
+      shiprocketShipmentId: shipmentId,
+      correlationId,
+      attemptCount: 1,
+      httpStatus: 200,
+      rawResponse: {
+        shipment_status: statusId ?? null,
+        current_status: rawCurrentStatus,
+        newActivitiesCount: newActivities.length,
+      },
+      result: "SUCCESS",
+    });
+
+    return {
+      order: updatedOrder!,
+      newActivitiesCount: newActivities.length,
+      currentShippingStatus: rawCurrentStatus,
+      lastSyncedAt: now,
+    };
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    await recordShiprocketOperationLog(orderId, {
+      operationName: "SYNC_TRACKING",
+      orderId,
+      shiprocketOrderId: order.shipment?.shiprocketOrderId,
+      shiprocketShipmentId: shipmentId,
+      correlationId,
+      attemptCount: 1,
+      httpStatus: err instanceof ShiprocketError ? err.statusCode : 502,
+      failureReason: errorMsg,
+      result: err instanceof ShiprocketTimeoutError ? "TIMEOUT" : "FAILED",
+    });
+    throw err instanceof ShiprocketError ? err : new ShiprocketValidationError(errorMsg, 502, endpoint);
+  }
 }
 

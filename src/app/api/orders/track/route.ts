@@ -3,8 +3,25 @@ import { connectToDatabase } from "@/lib/db/mongoose";
 import { Order } from "@/models/Order";
 import { apiSuccess, apiError } from "@/lib/api/response";
 import { checkRateLimit, getTrustedClientIp } from "@/lib/security/rate-limiter";
+import { verifyGuestOrderToken } from "@/lib/auth/guest-token";
+import { hasInitializedShipmentProgress } from "@/lib/shiprocket/shipment-init";
 
 export const dynamic = "force-dynamic";
+
+function maskName(name?: string | null): string {
+  if (!name || !name.trim()) return "Protected Recipient";
+  return name
+    .trim()
+    .split(/\s+/)
+    .map((part) => (part.length <= 1 ? "*" : `${part[0]}${"*".repeat(Math.min(part.length - 1, 4))}`))
+    .join(" ");
+}
+
+function maskPostalCode(pin?: string | null): string {
+  const digits = (pin || "").replace(/\D/g, "");
+  if (digits.length < 4) return "******";
+  return `${digits.slice(0, 3)}***`;
+}
 
 /**
  * Validates and sanitizes public tracking URLs.
@@ -43,34 +60,54 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const orderNumber = searchParams.get("orderNumber")?.trim().toUpperCase();
     const phone = searchParams.get("phone")?.trim();
+    const token = searchParams.get("token")?.trim();
 
-    if (!orderNumber || !phone) {
+    if (!orderNumber || (!phone && !token)) {
       return apiError(
         "VALIDATION_ERROR",
-        "Both order number and phone number are required to track an order",
+        "Order number and either registered mobile number or tracking token are required to track an order",
         400,
         [
           ...(!orderNumber ? [{ field: "orderNumber", issue: "Order number is required" }] : []),
-          ...(!phone ? [{ field: "phone", issue: "Phone number is required" }] : []),
+          ...(!phone && !token
+            ? [{ field: "phone", issue: "Registered mobile number or tracking token is required" }]
+            : []),
         ]
       );
     }
 
-    // Clean phone number (strip non-digits, take last 10 digits for flexible matching)
-    const normalizedPhone = phone.replace(/\D/g, "").slice(-10);
-    if (normalizedPhone.length !== 10) {
-      return apiError("VALIDATION_ERROR", "Please enter a valid 10-digit mobile number", 400, [
-        { field: "phone", issue: "Must be a 10-digit Indian mobile number" },
-      ]);
+    let normalizedPhone = "";
+    let verifiedTokenPayload: ReturnType<typeof verifyGuestOrderToken> = null;
+
+    if (token) {
+      verifiedTokenPayload = verifyGuestOrderToken(token);
+      if (!verifiedTokenPayload || verifiedTokenPayload.orderNumber.toUpperCase() !== orderNumber) {
+        return apiError(
+          "ORDER_NOT_FOUND",
+          "Order details not found. Please verify your order number and tracking credentials.",
+          404
+        );
+      }
+    } else if (phone) {
+      // Clean phone number (strip non-digits, take last 10 digits for flexible matching)
+      normalizedPhone = phone.replace(/\D/g, "").slice(-10);
+      if (normalizedPhone.length !== 10) {
+        return apiError("VALIDATION_ERROR", "Please enter a valid 10-digit mobile number", 400, [
+          { field: "phone", issue: "Must be a 10-digit Indian mobile number" },
+        ]);
+      }
     }
 
     // 2. Multi-Dimensional Rate Limiting (Brute-Force & Enumeration Defense)
     // Limits attempts by target order and target phone so rotating IP / spoofed headers cannot bypass rate limits
     const orderCheck = checkRateLimit(`track_order_${orderNumber}`, 10, 60 * 1000); // 10 attempts per minute per order
-    const phoneCheck = checkRateLimit(`track_phone_${normalizedPhone}`, 10, 60 * 1000); // 10 attempts per minute per phone
+    const credentialKey = normalizedPhone
+      ? `track_phone_${normalizedPhone}`
+      : `track_token_${orderNumber}`;
+    const credentialCheck = checkRateLimit(credentialKey, 10, 60 * 1000);
 
-    if (!orderCheck.success || !phoneCheck.success) {
-      const resetSeconds = Math.max(orderCheck.resetSeconds, phoneCheck.resetSeconds);
+    if (!orderCheck.success || !credentialCheck.success) {
+      const resetSeconds = Math.max(orderCheck.resetSeconds, credentialCheck.resetSeconds);
       const errorResp = apiError(
         "RATE_LIMITED",
         "Too many tracking attempts for this order. Please wait a moment before trying again.",
@@ -84,17 +121,23 @@ export async function GET(req: NextRequest) {
 
     const order = await Order.findOne({ orderNumber }).lean();
 
-    // Security Rule: Identical generic error if order does not exist or phone does not match
+    // Security Rule: Identical generic error if order does not exist or phone/token does not match
     // to prevent user account/order existence enumeration.
     if (!order) {
       return apiError("ORDER_NOT_FOUND", "Order details not found. Please verify your order number and phone.", 404);
     }
 
-    const orderCustomerPhone = (order.customer?.phone || "").replace(/\D/g, "").slice(-10);
-    const shippingPhone = (order.shippingAddress?.phone || "").replace(/\D/g, "").slice(-10);
+    if (verifiedTokenPayload) {
+      if (String(order._id) !== String(verifiedTokenPayload.orderId)) {
+        return apiError("ORDER_NOT_FOUND", "Order details not found. Please verify your order number and phone.", 404);
+      }
+    } else {
+      const orderCustomerPhone = (order.customer?.phone || "").replace(/\D/g, "").slice(-10);
+      const shippingPhone = (order.shippingAddress?.phone || "").replace(/\D/g, "").slice(-10);
 
-    if (orderCustomerPhone !== normalizedPhone && shippingPhone !== normalizedPhone) {
-      return apiError("ORDER_NOT_FOUND", "Order details not found. Please verify your order number and phone.", 404);
+      if (orderCustomerPhone !== normalizedPhone && shippingPhone !== normalizedPhone) {
+        return apiError("ORDER_NOT_FOUND", "Order details not found. Please verify your order number and phone.", 404);
+      }
     }
 
     // Sort tracking activities in reverse chronological order (most recent scan first)
@@ -115,6 +158,9 @@ export async function GET(req: NextRequest) {
         ? `https://shiprocket.co/tracking/${encodeURIComponent(order.shipment.awbCode)}`
         : null);
 
+    // Determine whether meaningful shipment processing has begun
+    const hasShipment = hasInitializedShipmentProgress(order.shipment);
+
     // Return strictly sanitized public tracking data
     // NEVER expose payment credentials, internal review notes, admin identities, or raw provider payloads
     const trackingData = {
@@ -123,6 +169,7 @@ export async function GET(req: NextRequest) {
       fulfilmentStatus: order.fulfilmentStatus,
       paymentStatus: order.paymentStatus,
       paymentMethod: order.paymentMethod,
+      hasShipment,
       items: (order.items || []).map((item) => ({
         name: (item as any).productName || (item as any).name || "Luxury Formulation",
         sizeLabel: item.sizeLabel,
@@ -130,20 +177,26 @@ export async function GET(req: NextRequest) {
         imageUrl: item.imageUrl,
       })),
       destination: {
+        maskedRecipientName: maskName(order.shippingAddress?.recipientName || order.customer?.name),
         city: order.shippingAddress.city,
         state: order.shippingAddress.state,
+        maskedPostalCode: maskPostalCode(order.shippingAddress?.postalCode),
       },
-      shipment: order.shipment
+      shipment: hasShipment && order.shipment
         ? {
+            shipmentState: order.shipment.shipmentState || "IDLE",
             carrier: order.shipment.courierName || order.shipment.carrier || null,
             courierName: order.shipment.courierName || order.shipment.carrier || null,
             trackingNumber: order.shipment.awbCode || order.shipment.trackingNumber || null,
             awbCode: order.shipment.awbCode || order.shipment.trackingNumber || null,
             trackingUrl: sanitizedUrl,
             currentShippingStatus: order.shipment.currentShippingStatus || null,
+            currentStatusCode: order.shipment.currentStatusCode ?? null,
             estimatedDeliveryDate: order.shipment.estimatedDeliveryDate || null,
+            pickupScheduledDate: order.shipment.pickupScheduledDate || null,
             shippedAt: order.shipment.shippedAt || null,
             deliveredAt: order.shipment.deliveredAt || null,
+            lastSyncedAt: order.shipment.lastSyncedAt || order.updatedAt || null,
             activities: sortedActivities.map((a) => ({
               date: a.date,
               status: a.status,

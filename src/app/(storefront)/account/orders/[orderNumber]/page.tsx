@@ -5,6 +5,7 @@ import Image from "next/image";
 import { connectToDatabase } from "@/lib/db/mongoose";
 import { Order } from "@/models/Order";
 import { getAuthenticatedUser } from "@/lib/auth/server";
+import { hasInitializedShipmentProgress } from "@/lib/shiprocket/shipment-init";
 import { formatPaise } from "@/lib/utils";
 import {
   ChevronRight,
@@ -208,7 +209,23 @@ export default async function CustomerOrderDetailPage({
           </div>
 
           {/* Shipment Tracking info */}
-          {order.shipment && (() => {
+          {(() => {
+            const hasShipment = hasInitializedShipmentProgress(order.shipment);
+            if (!hasShipment || !order.shipment) {
+              return (
+                <div className="p-5 rounded-2xl bg-niyat-ivory border border-niyat-ivory-border flex items-start gap-3 text-xs text-niyat-charcoal">
+                  <Package className="w-4 h-4 text-niyat-gold shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">
+                      Your order is confirmed. Shipment preparation is in progress.
+                    </p>
+                    <p className="text-[11px] text-niyat-muted mt-0.5">
+                      Courier partner and live tracking details will appear here once dispatch is assigned.
+                    </p>
+                  </div>
+                </div>
+              );
+            }
             const courierDisplay =
               order.shipment.courierName || order.shipment.carrier || null;
             const awbDisplay =

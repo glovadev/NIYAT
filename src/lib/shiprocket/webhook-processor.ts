@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import { Order, IOrder, FulfilmentStatus, IOrderTrackingActivity } from "@/models/Order";
 import { WebhookEvent, IWebhookEvent } from "@/models/WebhookEvent";
 import { safeLog, safeWarn, safeError } from "./sanitize";
+import { ensureOrderShipmentInitialized } from "./shipment-init";
 import {
   ShiprocketWebhookPayload,
   extractWebhookEventId,
@@ -564,6 +565,11 @@ export async function processShiprocketWebhook(
             throw new Error("ORDER_NOT_FOUND_IN_TX");
           }
 
+          // Guarantee shipment object exists before nested dot-path updates
+          if (!currentOrderInTx.shipment) {
+            await ensureOrderShipmentInitialized(matchedOrder._id as mongoose.Types.ObjectId, session);
+          }
+
           const currentTxFulfilment = currentOrderInTx.fulfilmentStatus;
           const currentTxRank = FULFILMENT_RANK[currentTxFulfilment] ?? 0;
           const isAlreadyDelivered = currentTxFulfilment === "DELIVERED";
@@ -611,6 +617,9 @@ export async function processShiprocketWebhook(
               txPush[k] = v;
             }
           }
+
+          // Always update synchronization timestamp when webhook updates shipment
+          txSet["shipment.lastSyncedAt"] = nowInTx;
 
           // Execute Fenced Order Mutation in Transaction
           const txUpdateDoc: Record<string, unknown> = {};

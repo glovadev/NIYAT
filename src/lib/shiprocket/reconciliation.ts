@@ -2,6 +2,7 @@ import { Order, IOrder, ShipmentState } from "@/models/Order";
 import { ShiprocketClient } from "./client";
 import { ShiprocketValidationError } from "./errors";
 import { safeLog, safeWarn } from "./sanitize";
+import { ensureOrderShipmentInitialized } from "./shipment-init";
 
 export interface ReconcileResult {
   orderNumber: string;
@@ -166,7 +167,9 @@ export async function reconcileShipment(
     }
 
     updates["shipment.shipmentState"] = nextState;
+    updates["shipment.lastSyncedAt"] = new Date();
 
+    await ensureOrderShipmentInitialized(orderId);
     const updatedOrder = await Order.findByIdAndUpdate(orderId, { $set: updates }, { new: true });
 
     return {
@@ -181,6 +184,7 @@ export async function reconcileShipment(
 
   // 4. Remote existence NOT confirmed
   // Blueprint rule: retain RECONCILIATION_REQUIRED, require dashboard check before retrying.
+  await ensureOrderShipmentInitialized(orderId);
   const unconfirmedOrder = await Order.findByIdAndUpdate(
     orderId,
     {
@@ -268,6 +272,7 @@ export async function adminForceResetShipment(
     ? `Administrative force-reset by ${adminEmail}: ${reason} (Evidence: ${evidence.evidenceReference})`
     : `Administrative force-reset by ${adminEmail}: ${reason}`;
 
+  await ensureOrderShipmentInitialized(orderId);
   const updated = await Order.findByIdAndUpdate(
     orderId,
     {

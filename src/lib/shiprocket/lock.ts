@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import crypto from "crypto";
 import { Order, IOrder, ShipmentState } from "@/models/Order";
+import { ensureOrderShipmentInitialized } from "./shipment-init";
 
 const DEFAULT_STALE_LOCK_MS = 5 * 60 * 1000; // 5 minutes
 
@@ -25,21 +26,8 @@ export async function acquireShipmentLock(
   const now = new Date();
   const staleThreshold = new Date(now.getTime() - staleLockTimeoutMs);
 
-  // If shipment subdocument is null, initialize it to IDLE
-  await Order.updateOne(
-    { _id: orderId, shipment: null },
-    {
-      $set: {
-        shipment: {
-          shipmentState: "IDLE",
-          trackingActivities: [],
-          carrierCancellations: [],
-          awbCancellations: [],
-          requiresReview: false,
-        },
-      },
-    }
-  );
+  // Safely initialize shipment object if null or missing (never overwrites existing shipment data)
+  await ensureOrderShipmentInitialized(orderId);
 
   const filter = {
     _id: orderId,

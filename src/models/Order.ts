@@ -110,6 +110,20 @@ export interface IEmergencyOverrideRequest {
   reviewNote?: string;
 }
 
+export interface IShiprocketOperationLog {
+  operationName: string;
+  orderId: string;
+  shiprocketOrderId?: number;
+  shiprocketShipmentId?: number;
+  correlationId: string;
+  attemptCount: number;
+  httpStatus?: number;
+  sanitizedResponse?: unknown;
+  failureReason?: string;
+  result: "SUCCESS" | "FAILED" | "TIMEOUT" | "CONFLICT";
+  timestamp: Date;
+}
+
 export interface IOrderShipment {
   carrier?: string;
   trackingNumber?: string;
@@ -122,6 +136,7 @@ export interface IOrderShipment {
   courierCompanyId?: number;
   courierName?: string;
   awbCode?: string;
+  shippingChargeRupees?: number;
 
   labelUrl?: string;
   manifestUrl?: string;
@@ -133,7 +148,9 @@ export interface IOrderShipment {
   currentShippingStatus?: string;
   currentStatusCode?: number;
   estimatedDeliveryDate?: Date;
+  lastSyncedAt?: Date;
   trackingActivities?: IOrderTrackingActivity[];
+  operationLogs?: IShiprocketOperationLog[];
 
   parcel?: IOrderParcelSpecs;
 
@@ -390,6 +407,27 @@ const EmergencyOverrideRequestSchema = new Schema<IEmergencyOverrideRequest>(
   { _id: false }
 );
 
+const ShiprocketOperationLogSchema = new Schema<IShiprocketOperationLog>(
+  {
+    operationName: { type: String, required: true },
+    orderId: { type: String, required: true },
+    shiprocketOrderId: { type: Number },
+    shiprocketShipmentId: { type: Number },
+    correlationId: { type: String, required: true },
+    attemptCount: { type: Number, default: 1 },
+    httpStatus: { type: Number },
+    sanitizedResponse: { type: Schema.Types.Mixed },
+    failureReason: { type: String },
+    result: {
+      type: String,
+      enum: ["SUCCESS", "FAILED", "TIMEOUT", "CONFLICT"],
+      required: true,
+    },
+    timestamp: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
 const OrderShipmentSchema = new Schema<IOrderShipment>(
   {
     carrier: { type: String },
@@ -403,6 +441,7 @@ const OrderShipmentSchema = new Schema<IOrderShipment>(
     courierCompanyId: { type: Number },
     courierName: { type: String },
     awbCode: { type: String },
+    shippingChargeRupees: { type: Number },
 
     labelUrl: { type: String },
     manifestUrl: { type: String },
@@ -414,7 +453,9 @@ const OrderShipmentSchema = new Schema<IOrderShipment>(
     currentShippingStatus: { type: String },
     currentStatusCode: { type: Number },
     estimatedDeliveryDate: { type: Date },
+    lastSyncedAt: { type: Date },
     trackingActivities: { type: [OrderTrackingActivitySchema], default: [] },
+    operationLogs: { type: [ShiprocketOperationLogSchema], default: [] },
 
     parcel: { type: OrderParcelSpecsSchema },
 
@@ -536,7 +577,17 @@ const OrderSchema = new Schema<IOrder>(
     stockAppliedAt: { type: Date },
     couponAppliedAt: { type: Date },
     cancellationReason: { type: String },
-    shipment: { type: OrderShipmentSchema, default: null },
+    shipment: {
+      type: OrderShipmentSchema,
+      default: () => ({
+        shipmentState: "IDLE",
+        trackingActivities: [],
+        carrierCancellations: [],
+        awbCancellations: [],
+        operationLogs: [],
+        requiresReview: false,
+      }),
+    },
     stockRestorationState: {
       type: String,
       enum: ["NOT_APPLIED", "PENDING", "PARTIALLY_RESTORED", "COMPLETED"],

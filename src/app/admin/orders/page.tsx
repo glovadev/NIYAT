@@ -77,10 +77,14 @@ interface AvailableCourier {
   courierCompanyId: number;
   courierName: string;
   rate: number;
+  freightCharge?: number;
+  codCharges?: number;
   etd: string;
   estimatedDeliveryDays?: number;
   rating?: number;
   isSurface: boolean;
+  codAvailable?: boolean;
+  prepaidAvailable?: boolean;
   isRecommended: boolean;
 }
 
@@ -136,6 +140,7 @@ interface DetailedOrder {
     courierCompanyId?: number;
     courierName?: string;
     awbCode?: string;
+    shippingChargeRupees?: number;
 
     labelUrl?: string;
     manifestUrl?: string;
@@ -147,6 +152,7 @@ interface DetailedOrder {
     currentShippingStatus?: string;
     currentStatusCode?: number;
     estimatedDeliveryDate?: string;
+    lastSyncedAt?: string;
     trackingActivities?: Array<{
       scanKey: string;
       date: string;
@@ -154,6 +160,18 @@ interface DetailedOrder {
       activity: string;
       location: string;
       srStatusCode?: number;
+    }>;
+    operationLogs?: Array<{
+      operationName: string;
+      orderId: string;
+      shiprocketOrderId?: number;
+      shiprocketShipmentId?: number;
+      correlationId: string;
+      attemptCount: number;
+      httpStatus?: number;
+      failureReason?: string;
+      result: "SUCCESS" | "FAILED" | "TIMEOUT" | "CONFLICT";
+      timestamp: string;
     }>;
 
     parcel?: {
@@ -464,6 +482,14 @@ export default function AdminOrdersPage() {
       return;
     }
 
+    const matchedCourier = couriers.find((c) => c.courierCompanyId === targetCourierId);
+    const courierLabel = matchedCourier
+      ? `${matchedCourier.courierName} (₹${matchedCourier.rate.toFixed(2)})`
+      : `Courier #${targetCourierId}`;
+    if (!window.confirm(`Assign ${courierLabel} and generate AWB in Shiprocket?`)) {
+      return;
+    }
+
     setActionLoading(`ASSIGN_${targetCourierId}`);
     setActionFeedback(null);
     try {
@@ -472,7 +498,10 @@ export default function AdminOrdersPage() {
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ courierCompanyId: targetCourierId }),
+          body: JSON.stringify({
+            courierCompanyId: targetCourierId,
+            shippingChargeRupees: matchedCourier?.rate,
+          }),
         }
       );
 
@@ -490,6 +519,34 @@ export default function AdminOrdersPage() {
       setActionFeedback({
         type: "error",
         message: err instanceof Error ? err.message : "AWB assignment failed",
+      });
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const handleSyncTracking = async () => {
+    if (!selectedOrderId) return;
+    setActionLoading("SYNC_TRACKING");
+    setActionFeedback(null);
+    try {
+      const res = await adminFetch<{ message?: string }>(
+        `/api/admin/orders/${selectedOrderId}/shipment/track`,
+        { method: "POST" }
+      );
+      if (!res.ok) {
+        throw new Error(res.error?.message || "Failed to refresh tracking from Shiprocket");
+      }
+      setActionFeedback({
+        type: "success",
+        message: res.data?.message || "Tracking synchronized with Shiprocket",
+      });
+      await openOrderDetail(selectedOrderId);
+      loadOrders();
+    } catch (err: unknown) {
+      setActionFeedback({
+        type: "error",
+        message: err instanceof Error ? err.message : "Tracking synchronization failed",
       });
     } finally {
       setActionLoading(null);
@@ -944,37 +1001,55 @@ export default function AdminOrdersPage() {
     (shipmentState === "PICKUP_SCHEDULED" ||
       (shipmentState === "FAILED" && lastFailedStep === "GENERATE_MANIFEST"));
 
-  // Stepper calculations
-  const steps = [
-    { key: "ORDER_CREATED", label: "Create Order", num: 1 },
-    { key: "AWB_ASSIGNED", label: "Assign AWB", num: 2 },
-    { key: "LABEL_GENERATED", label: "Print Label", num: 3 },
-    { key: "PICKUP_SCHEDULED", label: "Schedule Pickup", num: 4 },
-    { key: "LOGISTICS_READY", label: "Manifest & Dispatch", num: 5 },
+  // 9-Step Verified Backend Lifecycle Timeline
+  const srStatusCode = detailedOrder?.shipment?.currentStatusCode ?? 0;
+  const fulfilment = detailedOrder?.fulfilmentStatus || "";
+  const isOrderPickedUp =
+    Boolean(detailedOrder?.shipment?.shippedAt) ||
+    [6, 7, 18, 19].includes(srStatusCode) ||
+    ["SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED"].includes(fulfilment);
+  const isOrderInTransit =
+    [7, 18, 19].includes(srStatusCode) ||
+    ["SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED"].includes(fulfilment);
+  const isOrderOutForDelivery =
+    [7, 19].includes(srStatusCode) ||
+    ["OUT_FOR_DELIVERY", "DELIVERED"].includes(fulfilment);
+  const isOrderDelivered =
+    srStatusCode === 7 || fulfilment === "DELIVERED";
+
+  const lifecycleTimeline = [
+    { key: "ORDER_CREATED", label: "Order Created", num: 1, done: hasShiprocketOrder },
+    {
+      key: "COURIER_ASSIGNED",
+      label: "Courier Assigned",
+      num: 2,
+      done: Boolean(detailedOrder?.shipment?.courierName || detailedOrder?.shipment?.courierCompanyId),
+    },
+    { key: "AWB_GENERATED", label: "AWB Generated", num: 3, done: hasAwb },
+    { key: "LABEL_GENERATED", label: "Label Generated", num: 4, done: hasLabel },
+    { key: "PICKUP_SCHEDULED", label: "Pickup Scheduled", num: 5, done: hasPickup },
+    { key: "PICKED_UP", label: "Picked Up", num: 6, done: isOrderPickedUp },
+    { key: "IN_TRANSIT", label: "In Transit", num: 7, done: isOrderInTransit },
+    { key: "OUT_FOR_DELIVERY", label: "Out for Delivery", num: 8, done: isOrderOutForDelivery },
+    { key: "DELIVERED", label: "Delivered", num: 9, done: isOrderDelivered },
   ];
 
-  const getStepStatus = (stepKey: string) => {
-    const orderIndex: Record<string, number> = {
-      IDLE: 0,
-      CREATING_ORDER: 0,
-      ORDER_CREATED: 1,
-      ASSIGNING_AWB: 1,
-      AWB_ASSIGNED: 2,
-      GENERATING_LABEL: 2,
-      LABEL_GENERATED: 3,
-      SCHEDULING_PICKUP: 3,
-      PICKUP_SCHEDULED: 4,
-      MANIFEST_GENERATING: 4,
-      MANIFEST_GENERATED: 5,
-      LOGISTICS_READY: 5,
-    };
-    const currentLvl = orderIndex[shipmentState] || 0;
-    const thisLvl = orderIndex[stepKey] || 0;
-
-    if (currentLvl > thisLvl) return "COMPLETED";
-    if (currentLvl === thisLvl) return "ACTIVE";
-    return "PENDING";
-  };
+  const exceptionBadge = (() => {
+    if (fulfilment === "CANCELLED") return { label: "Order Cancelled", tone: "rose" };
+    if (srStatusCode === 8 || shipmentState === "REASSIGNMENT_BLOCKED")
+      return { label: "Carrier Cancelled / Reassignment Blocked", tone: "rose" };
+    if (srStatusCode === 10 || fulfilment === "RETURNED")
+      return { label: "RTO Delivered", tone: "amber" };
+    if (srStatusCode === 9) return { label: "RTO Initiated / In Transit", tone: "amber" };
+    if (shipmentState === "FAILED")
+      return {
+        label: `Failed Operation${lastFailedStep ? ` (${lastFailedStep})` : ""}`,
+        tone: "rose",
+      };
+    if (requiresReview || shipmentState === "RECONCILIATION_REQUIRED")
+      return { label: "Shipment Exception / Review Required", tone: "amber" };
+    return null;
+  })();
 
   return (
     <div className="space-y-6">
@@ -1506,22 +1581,133 @@ export default function AdminOrdersPage() {
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <span className="text-[11px] text-slate-400">Current Lifecycle:</span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {(detailedOrder.shipment?.awbCode || detailedOrder.shipment?.shiprocketShipmentId) && (
+                          <button
+                            type="button"
+                            onClick={handleSyncTracking}
+                            disabled={actionLoading === "SYNC_TRACKING"}
+                            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition inline-flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 text-amber-400 ${
+                                actionLoading === "SYNC_TRACKING" ? "animate-spin" : ""
+                              }`}
+                            />
+                            {actionLoading === "SYNC_TRACKING" ? "Syncing..." : "Refresh Tracking"}
+                          </button>
+                        )}
+                        <span className="text-[11px] text-slate-400">Lifecycle:</span>
                         <span className="px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-slate-900 text-amber-400 border border-amber-400/30">
                           {shipmentState}
                         </span>
                       </div>
                     </div>
 
-                    {/* Visual Stepper */}
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
-                      {steps.map((st) => {
-                        const status = getStepStatus(st.key);
+                    {/* Exception / Failed Operation Alert Pill */}
+                    {exceptionBadge && (
+                      <div
+                        className={`p-3 rounded-xl border text-xs flex items-start justify-between gap-3 ${
+                          exceptionBadge.tone === "rose"
+                            ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                            : "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                          <div>
+                            <div className="font-semibold">{exceptionBadge.label}</div>
+                            {detailedOrder.shipment?.lastError && shipmentState === "FAILED" && (
+                              <p className="text-[11px] opacity-90 mt-0.5">{detailedOrder.shipment.lastError}</p>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Shipment Overview Summary Grid */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-slate-900/50 border border-slate-800 rounded-xl p-3.5 text-[11px]">
+                      <div>
+                        <span className="text-slate-500 block">NIYAT Order ID</span>
+                        <span className="font-mono text-white font-semibold">{detailedOrder.orderNumber}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Shiprocket Order / Shipment</span>
+                        <span className="font-mono text-slate-200">
+                          {detailedOrder.shipment?.shiprocketOrderId || "—"} /{" "}
+                          {detailedOrder.shipment?.shiprocketShipmentId || "—"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Courier / AWB</span>
+                        <span className="text-slate-200 font-medium truncate block">
+                          {detailedOrder.shipment?.courierName || detailedOrder.shipment?.carrier || "Unassigned"}
+                        </span>
+                        <span className="font-mono text-[10px] text-amber-300">
+                          {detailedOrder.shipment?.awbCode || detailedOrder.shipment?.trackingNumber || "No AWB"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Shipping Charge / Parcel</span>
+                        <span className="text-slate-200 font-medium block">
+                          {typeof detailedOrder.shipment?.shippingChargeRupees === "number"
+                            ? `₹${detailedOrder.shipment.shippingChargeRupees.toFixed(2)}`
+                            : formatPaise(detailedOrder.shippingPaise || 0)}
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          {detailedOrder.shipment?.parcel
+                            ? `${detailedOrder.shipment.parcel.weightGrams}g • ${detailedOrder.shipment.parcel.lengthCm}×${detailedOrder.shipment.parcel.breadthCm}×${detailedOrder.shipment.parcel.heightCm}cm`
+                            : "Default parcel"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Current Status</span>
+                        <span className="text-emerald-300 font-medium">
+                          {detailedOrder.shipment?.currentShippingStatus || "Not Initiated"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Pickup Status</span>
+                        <span className="text-slate-200">
+                          {detailedOrder.shipment?.pickupTokenNumber
+                            ? `Scheduled (${detailedOrder.shipment.pickupTokenNumber})`
+                            : detailedOrder.shipment?.pickupScheduledDate
+                            ? "Scheduled"
+                            : "Not Scheduled"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Pickup Date</span>
+                        <span className="text-slate-200">
+                          {detailedOrder.shipment?.pickupScheduledDate
+                            ? new Date(detailedOrder.shipment.pickupScheduledDate).toLocaleDateString("en-IN")
+                            : "—"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Last Synchronized</span>
+                        <span className="text-slate-300 font-mono text-[10px]">
+                          {detailedOrder.shipment?.lastSyncedAt
+                            ? new Date(detailedOrder.shipment.lastSyncedAt).toLocaleString("en-IN", {
+                                month: "short",
+                                day: "numeric",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })
+                            : "Not synced yet"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* 9-Step Verified Backend Lifecycle Timeline */}
+                    <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-1.5 pt-1">
+                      {lifecycleTimeline.map((st, idx) => {
+                        const prevDone = idx === 0 || lifecycleTimeline[idx - 1].done;
+                        const status = st.done ? "COMPLETED" : prevDone ? "ACTIVE" : "PENDING";
                         return (
                           <div
                             key={st.key}
-                            className={`p-2.5 rounded-xl border flex flex-col justify-between ${
+                            className={`p-2 rounded-xl border flex flex-col justify-between ${
                               status === "COMPLETED"
                                 ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
                                 : status === "ACTIVE"
@@ -1530,16 +1716,16 @@ export default function AdminOrdersPage() {
                             }`}
                           >
                             <div className="flex items-center justify-between mb-1">
-                              <span className="text-[10px] font-mono font-bold">Step {st.num}</span>
+                              <span className="text-[9px] font-mono font-bold">#{st.num}</span>
                               {status === "COMPLETED" ? (
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                                <CheckCircle2 className="w-3 h-3 text-emerald-400" />
                               ) : status === "ACTIVE" ? (
-                                <Clock className="w-3.5 h-3.5 text-amber-400 animate-pulse" />
+                                <Clock className="w-3 h-3 text-amber-400" />
                               ) : (
-                                <div className="w-2 h-2 rounded-full bg-slate-700" />
+                                <div className="w-1.5 h-1.5 rounded-full bg-slate-700" />
                               )}
                             </div>
-                            <span className="text-[11px] font-medium truncate">{st.label}</span>
+                            <span className="text-[10px] font-medium leading-tight">{st.label}</span>
                           </div>
                         );
                       })}
@@ -1676,6 +1862,20 @@ export default function AdminOrdersPage() {
                                     </div>
                                     <div className="text-[11px] text-slate-400 mt-1">
                                       ETA: <span className="text-slate-200">{c.etd || `${c.estimatedDeliveryDays || 3} days`}</span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 mt-1.5">
+                                      <span className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
+                                        {c.prepaidAvailable !== false ? "Prepaid ✓" : "No Prepaid"}
+                                      </span>
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[9px] font-medium border ${
+                                          c.codAvailable
+                                            ? "bg-amber-500/10 text-amber-300 border-amber-500/20"
+                                            : "bg-slate-800 text-slate-400 border-slate-700"
+                                        }`}
+                                      >
+                                        {c.codAvailable ? "COD ✓" : "COD N/A"}
+                                      </span>
                                     </div>
                                   </div>
 
@@ -1933,6 +2133,57 @@ export default function AdminOrdersPage() {
                                   <MapPin className="w-3 h-3" />
                                   {act.location}
                                 </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {/* Sanitized Shiprocket Operation Audit Logs */}
+                    {detailedOrder.shipment?.operationLogs && detailedOrder.shipment.operationLogs.length > 0 && (
+                      <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 space-y-2.5">
+                        <div className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                          <FileText className="w-3.5 h-3.5 text-amber-400" />
+                          Recent Shiprocket Operation Logs ({detailedOrder.shipment.operationLogs.length})
+                        </div>
+                        <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                          {[...detailedOrder.shipment.operationLogs].reverse().slice(0, 10).map((log, idx) => (
+                            <div
+                              key={log.correlationId || idx}
+                              className="p-2.5 rounded-lg bg-slate-950 border border-slate-800/80 text-[11px] flex flex-col gap-1"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                      log.result === "SUCCESS"
+                                        ? "bg-emerald-500/15 text-emerald-300"
+                                        : log.result === "TIMEOUT"
+                                        ? "bg-amber-500/15 text-amber-300"
+                                        : "bg-rose-500/15 text-rose-300"
+                                    }`}
+                                  >
+                                    {log.result}
+                                  </span>
+                                  <span className="font-mono text-white font-semibold">{log.operationName}</span>
+                                  {log.httpStatus && (
+                                    <span className="text-[10px] font-mono text-slate-400">HTTP {log.httpStatus}</span>
+                                  )}
+                                </div>
+                                <span className="text-[10px] font-mono text-slate-500">
+                                  {new Date(log.timestamp).toLocaleString("en-IN", {
+                                    month: "short",
+                                    day: "numeric",
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  })}
+                                </span>
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-500">
+                                Corr: {log.correlationId}
+                              </div>
+                              {log.failureReason && (
+                                <div className="text-rose-300 text-[11px]">{log.failureReason}</div>
                               )}
                             </div>
                           ))}

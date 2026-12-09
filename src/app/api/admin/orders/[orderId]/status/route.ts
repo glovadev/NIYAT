@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin-guard";
 import { connectToDatabase } from "@/lib/db/mongoose";
 import { Order } from "@/models/Order";
+import { createDefaultShipment } from "@/lib/shiprocket";
 import { apiSuccess, apiError } from "@/lib/api/response";
 import { z } from "zod";
 
@@ -85,7 +86,8 @@ export async function PATCH(
       const nextStatus = parsed.data.status;
       const isAdvancingToTransit = ["SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED"].includes(nextStatus);
 
-      // Safety Guard: Manual controls cannot bypass emergency review or shipment state restrictions
+      // Safety Guard: Manual controls cannot bypass emergency review, shipment state restrictions,
+      // or mark an order SHIPPED / OUT_FOR_DELIVERY / DELIVERED without verifiable dispatch evidence.
       if (isAdvancingToTransit) {
         if (
           order.shipment?.requiresReview ||
@@ -98,6 +100,19 @@ export async function PATCH(
             400
           );
         }
+
+        const hasDispatchEvidence = Boolean(
+          order.shipment?.awbCode ||
+            order.shipment?.trackingNumber ||
+            parsed.data.trackingNumber?.trim()
+        );
+        if (!hasDispatchEvidence) {
+          return apiError(
+            "TRANSITION_BLOCKED",
+            `Cannot mark order as ${nextStatus} without dispatch evidence (assign an AWB via Shiprocket or provide a verified tracking number).`,
+            400
+          );
+        }
       }
 
       const previousStatus = order.fulfilmentStatus;
@@ -105,7 +120,7 @@ export async function PATCH(
 
       // Preserve existing shipment object structure (parcel, shipmentState, awbCode, etc.)
       if (!order.shipment) {
-        order.shipment = {} as any;
+        order.shipment = createDefaultShipment();
       }
       const shipment = order.shipment!;
 

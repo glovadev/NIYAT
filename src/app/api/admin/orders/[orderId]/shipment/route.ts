@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin-guard";
 import { connectToDatabase } from "@/lib/db/mongoose";
 import { Order } from "@/models/Order";
+import { ensureOrderShipmentInitialized } from "@/lib/shiprocket";
 import { apiSuccess, apiError } from "@/lib/api/response";
 import { z } from "zod";
 
@@ -82,6 +83,7 @@ export async function PATCH(
       );
     }
 
+    await ensureOrderShipmentInitialized(orderId);
     const updated = await Order.findByIdAndUpdate(
       orderId,
       {
