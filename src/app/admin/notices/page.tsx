@@ -603,7 +603,7 @@ export default function AdminNoticesPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] text-slate-400 mb-1">
-                    Button Target Link (e.g. /shop, /categories/face-cream)
+                    Button Target Link (e.g. /shop, /categories/moisturizers)
                   </label>
                   <input
                     type="text"

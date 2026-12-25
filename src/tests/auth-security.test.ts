@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 import { getApps, deleteApp } from "firebase-admin/app";
-import { serverEnv } from "../lib/config/env";
+import { serverEnv, getJwtSecret, DEV_FALLBACK_JWT_SECRET } from "../lib/config/env";
 import { verifyIdToken, getAdminAuth } from "../lib/firebase/admin";
 import { requireAdmin } from "../lib/auth/admin-guard";
 import { POST as adminLoginHandler } from "../app/api/auth/admin-login/route";
+import { POST as distributorLoginHandler } from "../app/api/distributor/auth/login/route";
 import { POST as uploadHandler } from "../app/api/admin/upload/route";
+import { resetRateLimits } from "../lib/security/rate-limiter";
 import { UserProfile } from "../models/UserProfile";
 
 function makeNextRequest(url: string, init?: RequestInit): any {
@@ -28,6 +30,7 @@ describe("Production Authentication Security Verification Tests", () => {
   let originalVerifyIdToken: any;
 
   beforeEach(() => {
+    resetRateLimits();
     (process.env as any).NODE_ENV = "production";
     process.env.FIREBASE_PROJECT_ID = TEST_PROJECT_ID;
     process.env.JWT_SECRET = TEST_JWT_SECRET;
@@ -541,6 +544,95 @@ describe("Production Authentication Security Verification Tests", () => {
       assert.strictEqual(res.status, 403, "Customer role upload must return 403");
       assert.strictEqual(json.success, false);
       assert.strictEqual(json.error.code, "FORBIDDEN");
+    });
+  });
+
+  describe("4. Production JWT_SECRET Fail-Closed & Brute-Force Login Rate Limiting", () => {
+    test("fails closed in production when JWT_SECRET is missing, short, or uses dev fallback", async () => {
+      process.env.ADMIN_PASSWORD = "ValidAdminPassword123!";
+      delete process.env.JWT_SECRET;
+      assert.throws(() => getJwtSecret(), /CRITICAL SECURITY ERROR/i);
+
+      process.env.JWT_SECRET = DEV_FALLBACK_JWT_SECRET;
+      assert.throws(() => getJwtSecret(), /CRITICAL SECURITY ERROR/i);
+
+      const adminReq = makeNextRequest("http://localhost:3000/api/auth/admin-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "admin@niyat.com", password: "ValidAdminPassword123!" }),
+      });
+      const adminRes = await adminLoginHandler(adminReq);
+      assert.strictEqual(adminRes.status, 500);
+
+      const distReq = makeNextRequest("http://localhost:3000/api/distributor/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "partner@niyat.com", password: "SomePassword123" }),
+      });
+      const distRes = await distributorLoginHandler(distReq);
+      assert.strictEqual(distRes.status, 500);
+    });
+
+    test("rate-limits /api/auth/admin-login after 5 attempts within 15 minutes (429 + Retry-After)", async () => {
+      process.env.ADMIN_PASSWORD = "ValidAdminPassword123!";
+      UserProfile.findOne = (async () => null) as any;
+
+      for (let i = 0; i < 5; i++) {
+        const req = makeNextRequest("http://localhost:3000/api/auth/admin-login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-real-ip": "203.0.113.42" },
+          body: JSON.stringify({ email: "admin@niyat.com", password: "wrong" }),
+        });
+        const res = await adminLoginHandler(req);
+        assert.strictEqual(res.status, 401);
+      }
+
+      const sixthReq = makeNextRequest("http://localhost:3000/api/auth/admin-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-real-ip": "203.0.113.42" },
+        body: JSON.stringify({ email: "admin@niyat.com", password: "ValidAdminPassword123!" }),
+      });
+      const sixthRes = await adminLoginHandler(sixthReq);
+      assert.strictEqual(sixthRes.status, 429);
+      assert.ok(sixthRes.headers.get("Retry-After"), "Must include Retry-After header");
+    });
+
+    test("rate-limits /api/distributor/auth/login after 5 attempts and rejects hardcoded Admin@123 password", async () => {
+      UserProfile.findOne = (async () => ({
+        _id: "dist_1",
+        email: "admin@niyat.com",
+        role: "ADMIN",
+        status: "ACTIVE",
+        passwordHash: undefined,
+      })) as any;
+
+      // Hardcoded Admin@123 must be rejected in production when passwordHash is missing
+      const backdoorReq = makeNextRequest("http://localhost:3000/api/distributor/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-real-ip": "198.51.100.77" },
+        body: JSON.stringify({ email: "admin@niyat.com", password: "Admin@123" }),
+      });
+      const backdoorRes = await distributorLoginHandler(backdoorReq);
+      assert.strictEqual(backdoorRes.status, 401);
+
+      for (let i = 0; i < 4; i++) {
+        const req = makeNextRequest("http://localhost:3000/api/distributor/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-real-ip": "198.51.100.77" },
+          body: JSON.stringify({ email: "admin@niyat.com", password: "wrong" }),
+        });
+        const res = await distributorLoginHandler(req);
+        assert.strictEqual(res.status, 401);
+      }
+
+      const sixthReq = makeNextRequest("http://localhost:3000/api/distributor/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-real-ip": "198.51.100.77" },
+        body: JSON.stringify({ email: "admin@niyat.com", password: "wrong" }),
+      });
+      const sixthRes = await distributorLoginHandler(sixthReq);
+      assert.strictEqual(sixthRes.status, 429);
+      assert.ok(sixthRes.headers.get("Retry-After"));
     });
   });
 });

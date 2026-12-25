@@ -134,7 +134,7 @@ export default function DistributorLayout({
             <Link href="/distributor" className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-slate-950 border border-amber-400/30 p-1.5 flex items-center justify-center shadow-lg shadow-amber-500/10">
                 <Image
-                  src="/logo.svg"
+                  src="/logo.webp"
                   alt="NIYAT"
                   width={28}
                   height={28}

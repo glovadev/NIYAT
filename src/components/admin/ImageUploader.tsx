@@ -13,7 +13,9 @@ import {
 import { auth } from "@/lib/firebase/client";
 import { getAdminHeaders } from "@/lib/api/admin-client";
 
-const MAX_IMAGE_SIZE_BYTES = 1 * 1024 * 1024; // 1 MB limit
+// Client-side ceiling. The server enforces the real limit for the active storage provider
+// (8 MB with Cloudinary CDN auto-optimization, 1 MB for legacy local VPS storage).
+const MAX_IMAGE_SIZE_BYTES = 8 * 1024 * 1024;
 
 interface ImageUploaderProps {
   value: string;
@@ -28,7 +30,7 @@ export function ImageUploader({
   onChange,
   folder = "products",
   label = "Upload Image",
-  aspectHint = "Recommended: Max 1 MB (Square or Portrait)",
+  aspectHint = "Recommended: Square or Portrait (auto-optimized to WebP/AVIF)",
 }: ImageUploaderProps) {
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -40,11 +42,11 @@ export function ImageUploader({
   const handleFileSelect = async (file: File) => {
     setError(null);
 
-    // 1. Client-Side Size Validation (Maximum 1 MB)
+    // 1. Client-Side Size Validation (Maximum 8 MB)
     if (file.size > MAX_IMAGE_SIZE_BYTES) {
       const sizeInMB = (file.size / (1024 * 1024)).toFixed(2);
       setError(
-        `Selected file is ${sizeInMB} MB. Maximum allowed image size is 1 MB. Please compress or choose a smaller image.`
+        `Selected file is ${sizeInMB} MB. Maximum allowed image size is 8 MB. Please compress or choose a smaller image.`
       );
       if (fileInputRef.current) fileInputRef.current.value = "";
       return;
@@ -171,7 +173,7 @@ export function ImageUploader({
           {label}
         </label>
         <span className="text-[11px] font-semibold text-amber-400 bg-amber-400/10 border border-amber-400/20 px-2 py-0.5 rounded-full">
-          Max: 1 MB
+          Max: 8 MB
         </span>
       </div>
 
@@ -215,7 +217,7 @@ export function ImageUploader({
               />
             </div>
             <p className="text-[10px] text-slate-400">
-              Enforcing max 1 MB size limit
+              Uploading to secure image CDN
             </p>
           </div>
         </div>
@@ -288,7 +290,7 @@ export function ImageUploader({
               Click to select image or drag and drop here
             </p>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Strict limit: <span className="text-amber-400 font-semibold">1 MB maximum</span> (JPG, PNG, WEBP, AVIF)
+              Limit: <span className="text-amber-400 font-semibold">8 MB maximum</span> (JPG, PNG, WEBP, AVIF)
             </p>
             <p className="text-[10px] text-slate-500 mt-1">{aspectHint}</p>
           </div>

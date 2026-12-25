@@ -17,7 +17,11 @@ const jakarta = Plus_Jakarta_Sans({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000"),
+  metadataBase: new URL(
+    process.env.NEXT_PUBLIC_SITE_URL ||
+      process.env.SITE_URL ||
+      (process.env.NODE_ENV === "production" ? "https://www.niyatuae.com" : "http://localhost:3000")
+  ),
   title: {
     template: "%s | NIYAT Premium Skincare",
     default: "NIYAT — Luxury Skincare & Radiant Formulations",
@@ -31,9 +35,12 @@ export const metadata: Metadata = {
     siteName: "NIYAT Skincare",
   },
   icons: {
-    icon: "/logo.svg",
-    shortcut: "/logo.svg",
-    apple: "/logo.svg",
+    icon: [
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/logo.webp", type: "image/webp" },
+    ],
+    shortcut: "/favicon.ico",
+    apple: "/apple-touch-icon.png",
   },
 };
 

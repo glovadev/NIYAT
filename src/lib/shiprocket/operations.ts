@@ -21,6 +21,7 @@ import {
   recordShiprocketOperationLog,
 } from "./operation-logger";
 import { generateDeterministicScanKey } from "./webhook-types";
+import { sendAwbAssignedEmail } from "@/lib/notifications/order-emails";
 
 export interface CreateShiprocketOrderResponse {
   order_id: number;
@@ -456,6 +457,10 @@ export async function createShiprocketOrder(
       result: "SUCCESS",
     });
 
+    if (autoAssignedAwb && updated) {
+      await sendAwbAssignedEmail(updated);
+    }
+
     return updated!;
   } catch (err: unknown) {
     if (err instanceof ShiprocketTimeoutError) {
@@ -637,6 +642,10 @@ export async function assignAwb(
       },
       result: "SUCCESS",
     });
+
+    if (updated) {
+      await sendAwbAssignedEmail(updated);
+    }
 
     return updated!;
   } catch (err: unknown) {

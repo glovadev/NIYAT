@@ -1,14 +1,25 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
 import { connectToDatabase } from "@/lib/db/mongoose";
+import { requireAdmin } from "@/lib/auth/admin-guard";
+import { apiError } from "@/lib/api/response";
 import { Banner } from "@/models/Banner";
 import { Category } from "@/models/Category";
 import { Product } from "@/models/Product";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (process.env.NODE_ENV !== "development") {
+    return apiError("FORBIDDEN", "Asset setup endpoint is disabled outside development", 403);
+  }
+
+  const adminCheck = await requireAdmin(req, "ADMIN");
+  if (!adminCheck.authorized) {
+    return adminCheck.response!;
+  }
+
   try {
     const imagesDir = path.join(process.cwd(), "public", "images");
     const catDir = path.join(imagesDir, "categories");

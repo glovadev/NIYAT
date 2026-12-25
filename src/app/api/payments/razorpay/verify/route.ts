@@ -5,6 +5,7 @@ import { Order } from "@/models/Order";
 import { Payment } from "@/models/Payment";
 import { Product } from "@/models/Product";
 import { Coupon } from "@/models/Coupon";
+import { sendOrderConfirmationEmail } from "@/lib/notifications/order-emails";
 import { apiSuccess, apiError } from "@/lib/api/response";
 import crypto from "crypto";
 import Razorpay from "razorpay";
@@ -296,6 +297,7 @@ export async function POST(req: NextRequest) {
     }
 
     await order.save();
+    await sendOrderConfirmationEmail(order);
 
     return apiSuccess({
       orderNumber: order.orderNumber,

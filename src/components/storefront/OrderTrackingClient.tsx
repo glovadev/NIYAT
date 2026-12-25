@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { useAuth } from "@/lib/auth/auth-context";
 import {
   Search,
   Package,
@@ -117,10 +118,14 @@ function buildVisualTimeline(result: TrackingResult) {
 }
 
 export default function OrderTrackingClient() {
+  const { user, profile, loading: authLoading } = useAuth();
   const [orderNumber, setOrderNumber] = useState("");
   const [authMode, setAuthMode] = useState<"phone" | "token">("phone");
   const [phone, setPhone] = useState("");
   const [token, setToken] = useState("");
+  const [recentOrders, setRecentOrders] = useState<
+    Array<{ orderNumber: string; createdAt: string; fulfilmentStatus: string }>
+  >([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<TrackingResult | null>(null);
@@ -128,7 +133,7 @@ export default function OrderTrackingClient() {
 
   const performLookup = async (
     targetOrderNumber: string,
-    mode: "phone" | "token",
+    mode: "phone" | "token" | "account",
     targetPhone: string,
     targetToken: string
   ) => {
@@ -138,9 +143,9 @@ export default function OrderTrackingClient() {
 
     try {
       const qs = new URLSearchParams({ orderNumber: targetOrderNumber.trim().toUpperCase() });
-      if (mode === "token") {
+      if (mode === "token" && targetToken.trim()) {
         qs.set("token", targetToken.trim());
-      } else {
+      } else if (mode === "phone" && targetPhone.trim()) {
         qs.set("phone", targetPhone.trim());
       }
 
@@ -163,7 +168,34 @@ export default function OrderTrackingClient() {
   };
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (profile?.phone && !phone) {
+      setPhone(profile.phone.replace(/\D/g, "").slice(-10));
+    }
+  }, [profile, phone]);
+
+  useEffect(() => {
+    if (!user) {
+      setRecentOrders([]);
+      return;
+    }
+    fetch("/api/me/orders?limit=5")
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.success && Array.isArray(data.data?.items)) {
+          setRecentOrders(
+            data.data.items.map((o: any) => ({
+              orderNumber: o.orderNumber,
+              createdAt: o.createdAt,
+              fulfilmentStatus: o.fulfilmentStatus,
+            }))
+          );
+        }
+      })
+      .catch(() => {});
+  }, [user]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || authLoading) return;
     const params = new URLSearchParams(window.location.search);
     const urlOrder = params.get("orderNumber");
     const urlToken = params.get("token");
@@ -174,8 +206,10 @@ export default function OrderTrackingClient() {
       setAuthMode("token");
       setToken(urlToken);
       performLookup(urlOrder, "token", "", urlToken);
+    } else if (urlOrder && user) {
+      performLookup(urlOrder, "account", "", "");
     }
-  }, []);
+  }, [user, authLoading]);
 
   const handleCopyAwb = (awb: string) => {
     navigator.clipboard.writeText(awb);
@@ -189,7 +223,15 @@ export default function OrderTrackingClient() {
       setError("Please enter your NIYAT order number.");
       return;
     }
-    if (authMode === "phone" && phone.trim().length !== 10) {
+    if (authMode === "phone") {
+      if (phone.trim().length === 10) {
+        await performLookup(orderNumber, "phone", phone, "");
+        return;
+      }
+      if (user) {
+        await performLookup(orderNumber, "account", "", "");
+        return;
+      }
       setError("Please enter your 10-digit registered mobile number.");
       return;
     }
@@ -236,6 +278,55 @@ export default function OrderTrackingClient() {
             tracking token to view live shipment milestones.
           </p>
         </div>
+
+        {/* Quick 1-Click Tracking for Logged-In Customers */}
+        {user && recentOrders.length > 0 && (
+          <div className="bg-white rounded-3xl p-5 sm:p-6 border border-niyat-ivory-border shadow-xs space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider text-niyat-charcoal">
+                Your Recent Orders — Click to Track Instantly
+              </span>
+              <Link
+                href="/account/orders"
+                className="text-xs text-niyat-emerald hover:underline font-medium"
+              >
+                View All Orders →
+              </Link>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {recentOrders.map((o) => {
+                const isActiveOrder = result?.orderNumber === o.orderNumber;
+                return (
+                  <button
+                    key={o.orderNumber}
+                    type="button"
+                    onClick={() => {
+                      setOrderNumber(o.orderNumber);
+                      performLookup(o.orderNumber, "account", "", "");
+                    }}
+                    className={`px-3.5 py-2 rounded-xl border text-xs font-medium transition-all flex items-center gap-2 ${
+                      isActiveOrder
+                        ? "bg-niyat-emerald text-white border-niyat-emerald shadow-xs"
+                        : "bg-niyat-ivory text-niyat-charcoal border-niyat-ivory-border hover:border-niyat-gold"
+                    }`}
+                  >
+                    <Package className="w-3.5 h-3.5 text-niyat-gold" />
+                    <span className="font-mono font-semibold">{o.orderNumber}</span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded-full uppercase ${
+                        isActiveOrder
+                          ? "bg-white/20 text-white"
+                          : "bg-niyat-gold/15 text-niyat-charcoal"
+                      }`}
+                    >
+                      {o.fulfilmentStatus.replace(/_/g, " ")}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Tracking Search Card */}
         <div className="bg-white rounded-3xl p-6 sm:p-10 border border-niyat-ivory-border shadow-sm">
@@ -286,7 +377,7 @@ export default function OrderTrackingClient() {
               {authMode === "phone" ? (
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold uppercase tracking-wider text-niyat-charcoal">
-                    Registered Mobile Number
+                    Registered Mobile Number{user ? " (Optional when signed in)" : ""}
                   </label>
                   <div className="relative flex items-center">
                     <span className="absolute left-3 text-xs font-medium text-niyat-muted select-none">
@@ -297,7 +388,7 @@ export default function OrderTrackingClient() {
                       value={phone}
                       onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
                       placeholder="9876543210"
-                      required
+                      required={!user}
                       maxLength={10}
                       className="w-full pl-12 pr-4 py-3 rounded-xl border border-niyat-ivory-border text-sm text-niyat-charcoal placeholder:text-niyat-muted focus:outline-none focus:border-niyat-gold focus:ring-1 focus:ring-niyat-gold"
                     />

@@ -1,6 +1,6 @@
 import React from "react";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, permanentRedirect } from "next/navigation";
 import { Metadata } from "next";
 import { connectToDatabase } from "@/lib/db/mongoose";
 import { Category } from "@/models/Category";
@@ -9,6 +9,13 @@ import { ProductCard } from "@/components/storefront/ProductCard";
 import { ChevronRight, Sparkles, PackageOpen } from "lucide-react";
 
 export const dynamic = "force-dynamic";
+
+const LEGACY_CATEGORY_SLUG_REDIRECTS: Record<string, string> = {
+  "facial-cleanser": "face-wash",
+  "face-cream": "moisturizers",
+  "facial-serum": "serums",
+  "sun-protection": "sunscreen",
+};
 
 interface CategoryPageProps {
   params: Promise<{ slug: string }>;
@@ -22,7 +29,8 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   await connectToDatabase();
   const { slug } = await params;
-  const category = await Category.findOne({ slug, status: "ACTIVE" }).lean();
+  const resolvedSlug = LEGACY_CATEGORY_SLUG_REDIRECTS[slug] ?? slug;
+  const category = await Category.findOne({ slug: resolvedSlug, status: "ACTIVE" }).lean();
 
   if (!category) {
     return {
@@ -42,10 +50,19 @@ export default async function CategoryPage({
   params,
   searchParams,
 }: CategoryPageProps) {
-  await connectToDatabase();
   const { slug } = await params;
   const sParams = await searchParams;
 
+  const redirectSlug = LEGACY_CATEGORY_SLUG_REDIRECTS[slug];
+  if (redirectSlug) {
+    const qs = new URLSearchParams();
+    if (sParams.sort) qs.set("sort", sParams.sort);
+    if (sParams.inStock) qs.set("inStock", sParams.inStock);
+    const querySuffix = qs.toString() ? `?${qs.toString()}` : "";
+    permanentRedirect(`/categories/${redirectSlug}${querySuffix}`);
+  }
+
+  await connectToDatabase();
   const category = await Category.findOne({ slug, status: "ACTIVE" }).lean();
   if (!category) {
     notFound();

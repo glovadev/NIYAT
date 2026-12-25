@@ -3,6 +3,7 @@ import { ShiprocketClient } from "./client";
 import { ShiprocketValidationError } from "./errors";
 import { safeLog, safeWarn } from "./sanitize";
 import { ensureOrderShipmentInitialized } from "./shipment-init";
+import { sendAwbAssignedEmail } from "@/lib/notifications/order-emails";
 
 export interface ReconcileResult {
   orderNumber: string;
@@ -171,6 +172,10 @@ export async function reconcileShipment(
 
     await ensureOrderShipmentInitialized(orderId);
     const updatedOrder = await Order.findByIdAndUpdate(orderId, { $set: updates }, { new: true });
+
+    if (remoteOrder.awbCode && updatedOrder) {
+      await sendAwbAssignedEmail(updatedOrder);
+    }
 
     return {
       orderNumber: order.orderNumber,

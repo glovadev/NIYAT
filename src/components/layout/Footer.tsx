@@ -92,7 +92,7 @@ export function Footer() {
             <Link href="/" className="inline-flex items-center gap-3 group">
               <div className="relative w-10 h-10 shrink-0">
                 <Image
-                  src="/logo.svg"
+                  src="/logo.webp"
                   alt="NIYAT"
                   width={40}
                   height={40}
@@ -124,8 +124,8 @@ export function Footer() {
               and clinical bio-actives to unveil timeless skin luminosity.
             </p>
             <div className="text-[11px] text-[#FCF6BA]/80 space-y-1">
-              <p>👑 VIP Concierge: <span className="text-[#D4AF37] font-medium">concierge@niyat.com</span></p>
-              <p>📍 Dubai Flagship: Alserkal Avenue, Dubai, UAE</p>
+              <p>📞 Customer Care: <a href="tel:+917002345970" className="text-[#D4AF37] font-medium hover:underline">+91 70023 45970</a></p>
+              <p>📍 NIYAT Enterprise: Hedyatpur, Goalpara, Assam 783101, India</p>
             </div>
           </div>
 
@@ -141,22 +141,22 @@ export function Footer() {
                 </Link>
               </li>
               <li>
-                <Link href="/categories/face-cream" className="hover:text-[#FCF6BA] transition-colors">
+                <Link href="/categories/moisturizers" className="hover:text-[#FCF6BA] transition-colors">
                   Whitening & Saffron Creams
                 </Link>
               </li>
               <li>
-                <Link href="/categories/facial-serum" className="hover:text-[#FCF6BA] transition-colors">
+                <Link href="/categories/serums" className="hover:text-[#FCF6BA] transition-colors">
                   24K Radiance Serums
                 </Link>
               </li>
               <li>
-                <Link href="/categories/facial-cleanser" className="hover:text-[#FCF6BA] transition-colors">
+                <Link href="/categories/face-wash" className="hover:text-[#FCF6BA] transition-colors">
                   Purifying Face Wash
                 </Link>
               </li>
               <li>
-                <Link href="/categories/sun-protection" className="hover:text-[#FCF6BA] transition-colors">
+                <Link href="/categories/sunscreen" className="hover:text-[#FCF6BA] transition-colors">
                   Desert Shield Sun Protection
                 </Link>
               </li>

@@ -1,20 +1,14 @@
 import { NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin-guard";
 import { apiSuccess, apiError } from "@/lib/api/response";
-import { promises as fs } from "fs";
-import path from "path";
+import {
+  storeUploadedImage,
+  getImageStorageProvider,
+  getMaxUploadBytes,
+  ImageStorageError,
+} from "@/lib/storage/image-storage";
 
 export const dynamic = "force-dynamic";
-
-const MAX_IMAGE_SIZE_BYTES = 1 * 1024 * 1024; // 1 MB strictly enforced
-
-const ALLOWED_MIME_TYPES = [
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-  "image/avif",
-  "image/gif",
-];
 
 export async function POST(req: NextRequest) {
   try {
@@ -42,60 +36,47 @@ export async function POST(req: NextRequest) {
     const file = formData.get("file") as File | null;
     const folder = (formData.get("folder") as string) || "products";
 
-    if (!file) {
+    if (!file || typeof file === "string") {
       return apiError("BAD_REQUEST", "No image file provided in upload request", 400);
     }
 
-    // 1. Strict 1 MB Size Validation
-    if (file.size > MAX_IMAGE_SIZE_BYTES) {
+    // Fast-path size rejection before buffering the whole file into memory
+    const provider = getImageStorageProvider();
+    const maxBytes = getMaxUploadBytes(provider);
+    if (file.size > maxBytes) {
       const sizeMB = (file.size / (1024 * 1024)).toFixed(2);
+      const maxMB = Math.round(maxBytes / (1024 * 1024));
       return apiError(
         "PAYLOAD_TOO_LARGE",
-        `Image size (${sizeMB} MB) exceeds maximum allowed limit of 1 MB. Please choose a smaller image.`,
+        `Image size (${sizeMB} MB) exceeds the maximum allowed limit of ${maxMB} MB. Please choose a smaller image.`,
         400
       );
     }
 
-    // 2. Format Validation
-    if (!ALLOWED_MIME_TYPES.includes(file.type)) {
-      return apiError(
-        "INVALID_FORMAT",
-        `Unsupported file type (${file.type}). Only JPG, PNG, WEBP, AVIF, and GIF images are allowed.`,
-        400
-      );
-    }
+    const buffer = Buffer.from(await file.arrayBuffer());
 
-    // 3. Save buffer to public/uploads directory
-    const bytes = await file.arrayBuffer();
-    const buffer = Buffer.from(bytes);
-
-    const safeFolder = folder.replace(/[^a-zA-Z0-9_-]/g, "");
-    const baseUploadDir =
-      process.env.UPLOAD_DIR || path.join(process.cwd(), "public", "uploads");
-    const uploadDir = path.join(baseUploadDir, safeFolder);
-    await fs.mkdir(uploadDir, { recursive: true });
-
-    const ext = path.extname(file.name) || ".jpg";
-    const baseName = path
-      .basename(file.name, ext)
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, "_");
-    const uniqueFileName = `${Date.now()}_${baseName}${ext}`;
-    const filePath = path.join(uploadDir, uniqueFileName);
-
-    await fs.writeFile(filePath, buffer, { mode: 0o644 });
-
-    const publicUrl = `/uploads/${safeFolder}/${uniqueFileName}`;
+    // Magic-byte validation + Cloudinary CDN (or local disk fallback)
+    const stored = await storeUploadedImage({
+      buffer,
+      fileName: file.name,
+      folder,
+    });
 
     return apiSuccess({
-      url: publicUrl,
-      publicId: `uploads/${safeFolder}/${uniqueFileName}`,
+      url: stored.url,
+      publicId: stored.publicId,
+      provider: stored.provider,
       name: file.name,
-      size: file.size,
+      size: stored.bytes,
+      width: stored.width,
+      height: stored.height,
       contentType: file.type,
     });
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : "Failed to process image upload";
-    return apiError("INTERNAL_ERROR", msg, 500);
+    if (error instanceof ImageStorageError) {
+      return apiError(error.code, error.message, error.statusCode);
+    }
+    console.error("[Upload] Failed to process image upload:", error);
+    return apiError("INTERNAL_ERROR", "Failed to process image upload", 500);
   }
 }

@@ -3,6 +3,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import Image from "next/image";
 import { connectToDatabase } from "@/lib/db/mongoose";
+import { getAuthenticatedUser } from "@/lib/auth/server";
+import { verifyGuestOrderToken } from "@/lib/auth/guest-token";
 import { Order } from "@/models/Order";
 import { formatPaise } from "@/lib/utils";
 import {
@@ -13,22 +15,84 @@ import {
   ShieldCheck,
   CreditCard,
   MapPin,
+  Lock,
 } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 
 interface OrderConfirmationPageProps {
   params: Promise<{ orderNumber: string }>;
+  searchParams: Promise<{ token?: string }>;
 }
 
 export default async function OrderConfirmationPage({
   params,
+  searchParams,
 }: OrderConfirmationPageProps) {
-  await connectToDatabase();
+  const auth = await getAuthenticatedUser();
   const { orderNumber } = await params;
+  const sParams = await searchParams;
+  const token = sParams?.token?.trim();
 
-  const order = await Order.findOne({ orderNumber }).lean();
+  if (!auth && !token) {
+    return (
+      <div className="py-20 px-4">
+        <div className="max-w-md mx-auto bg-white rounded-3xl p-8 sm:p-10 border border-niyat-ivory-border shadow-sm text-center space-y-4">
+          <div className="w-14 h-14 rounded-full bg-niyat-emerald/10 border border-niyat-gold/30 flex items-center justify-center mx-auto">
+            <Lock className="w-6 h-6 text-niyat-gold" />
+          </div>
+          <h1 className="font-serif text-2xl sm:text-3xl font-bold text-niyat-charcoal">
+            Sign In Required
+          </h1>
+          <p className="text-xs sm:text-sm text-niyat-muted leading-relaxed">
+            For your privacy, order confirmation details are restricted to the account that
+            placed the order.
+          </p>
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+            <Link
+              href="/account/orders"
+              className="w-full sm:w-auto px-6 py-3 rounded-full bg-niyat-emerald text-white text-xs font-semibold uppercase tracking-wider hover:bg-niyat-emerald-dark transition-all"
+            >
+              Sign In to View Order
+            </Link>
+            <Link
+              href="/track-order"
+              className="w-full sm:w-auto px-6 py-3 rounded-full border border-niyat-ivory-border text-xs font-semibold uppercase tracking-wider text-niyat-charcoal hover:border-niyat-gold transition-all"
+            >
+              Track Order
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  await connectToDatabase();
+  const normalizedOrderNumber = orderNumber.trim().toUpperCase();
+  const order = await Order.findOne({ orderNumber: normalizedOrderNumber }).lean();
   if (!order) {
+    notFound();
+  }
+
+  let isAuthorized = false;
+  if (auth) {
+    const isOwner = Boolean(order.userId && String(order.userId) === String(auth.profile._id));
+    const isStaffOrAdmin = auth.profile.role === "ADMIN" || auth.profile.role === "STAFF";
+    isAuthorized = isOwner || isStaffOrAdmin;
+  }
+
+  if (!isAuthorized && token) {
+    const verified = verifyGuestOrderToken(token);
+    if (
+      verified &&
+      verified.orderNumber.toUpperCase() === normalizedOrderNumber &&
+      String(verified.orderId) === String(order._id)
+    ) {
+      isAuthorized = true;
+    }
+  }
+
+  if (!isAuthorized) {
     notFound();
   }
 
@@ -180,13 +244,22 @@ export default async function OrderConfirmationPage({
           </div>
 
           {/* Action CTAs */}
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-6 border-t border-niyat-ivory-border">
-            <Link
-              href="/orders/track"
-              className="w-full sm:w-auto px-6 py-3 rounded-full bg-niyat-emerald text-white text-xs font-semibold uppercase tracking-wider hover:bg-niyat-emerald-dark transition-all text-center flex items-center justify-center gap-2 shadow-sm"
-            >
-              <Truck className="w-4 h-4 text-niyat-gold" /> Track Shipment
-            </Link>
+          <div className="flex flex-col sm:flex-row flex-wrap items-center justify-between gap-3 pt-6 border-t border-niyat-ivory-border">
+            <div className="flex flex-col sm:flex-row items-center gap-3 w-full sm:w-auto">
+              <Link
+                href={`/track-order?orderNumber=${encodeURIComponent(order.orderNumber)}`}
+                className="w-full sm:w-auto px-6 py-3 rounded-full bg-niyat-emerald text-white text-xs font-semibold uppercase tracking-wider hover:bg-niyat-emerald-dark transition-all text-center flex items-center justify-center gap-2 shadow-sm"
+              >
+                <Truck className="w-4 h-4 text-niyat-gold" /> Track Shipment Live
+              </Link>
+
+              <Link
+                href={`/account/orders/${encodeURIComponent(order.orderNumber)}`}
+                className="w-full sm:w-auto px-6 py-3 rounded-full bg-niyat-ivory border border-niyat-gold/40 text-xs font-semibold uppercase tracking-wider text-niyat-charcoal hover:border-niyat-gold transition-all text-center flex items-center justify-center gap-1.5"
+              >
+                <Package className="w-3.5 h-3.5 text-niyat-gold" /> View in My Orders
+              </Link>
+            </div>
 
             <Link
               href="/shop"

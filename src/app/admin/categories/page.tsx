@@ -507,7 +507,7 @@ export default function AdminCategoriesPage() {
                   onChange={(url) => setFormImageUrl(url)}
                   folder="categories"
                   label="Category Circle Image"
-                  aspectHint="Recommended: Square image up to 1 MB"
+                  aspectHint="Recommended: Square image (auto-optimized to WebP/AVIF)"
                 />
               </div>
 

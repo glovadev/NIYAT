@@ -4,6 +4,7 @@ import { Order } from "@/models/Order";
 import { apiSuccess, apiError } from "@/lib/api/response";
 import { checkRateLimit, getTrustedClientIp } from "@/lib/security/rate-limiter";
 import { verifyGuestOrderToken } from "@/lib/auth/guest-token";
+import { getAuthenticatedUser } from "@/lib/auth/server";
 import { hasInitializedShipmentProgress } from "@/lib/shiprocket/shipment-init";
 
 export const dynamic = "force-dynamic";
@@ -61,8 +62,9 @@ export async function GET(req: NextRequest) {
     const orderNumber = searchParams.get("orderNumber")?.trim().toUpperCase();
     const phone = searchParams.get("phone")?.trim();
     const token = searchParams.get("token")?.trim();
+    const auth = await getAuthenticatedUser(req);
 
-    if (!orderNumber || (!phone && !token)) {
+    if (!orderNumber || (!phone && !token && !auth)) {
       return apiError(
         "VALIDATION_ERROR",
         "Order number and either registered mobile number or tracking token are required to track an order",
@@ -78,6 +80,7 @@ export async function GET(req: NextRequest) {
 
     let normalizedPhone = "";
     let verifiedTokenPayload: ReturnType<typeof verifyGuestOrderToken> = null;
+    const useAuthenticatedSessionOnly = Boolean(auth && !phone && !token);
 
     if (token) {
       verifiedTokenPayload = verifyGuestOrderToken(token);
@@ -99,10 +102,12 @@ export async function GET(req: NextRequest) {
     }
 
     // 2. Multi-Dimensional Rate Limiting (Brute-Force & Enumeration Defense)
-    // Limits attempts by target order and target phone so rotating IP / spoofed headers cannot bypass rate limits
+    // Limits attempts by target order and target phone/user so rotating IP / spoofed headers cannot bypass rate limits
     const orderCheck = checkRateLimit(`track_order_${orderNumber}`, 10, 60 * 1000); // 10 attempts per minute per order
     const credentialKey = normalizedPhone
       ? `track_phone_${normalizedPhone}`
+      : auth
+      ? `track_user_${String(auth.profile._id)}`
       : `track_token_${orderNumber}`;
     const credentialCheck = checkRateLimit(credentialKey, 10, 60 * 1000);
 
@@ -121,13 +126,19 @@ export async function GET(req: NextRequest) {
 
     const order = await Order.findOne({ orderNumber }).lean();
 
-    // Security Rule: Identical generic error if order does not exist or phone/token does not match
+    // Security Rule: Identical generic error if order does not exist or ownership/phone/token does not match
     // to prevent user account/order existence enumeration.
     if (!order) {
       return apiError("ORDER_NOT_FOUND", "Order details not found. Please verify your order number and phone.", 404);
     }
 
-    if (verifiedTokenPayload) {
+    if (useAuthenticatedSessionOnly && auth) {
+      const isOwner = Boolean(order.userId && String(order.userId) === String(auth.profile._id));
+      const isStaffOrAdmin = auth.profile.role === "ADMIN" || auth.profile.role === "STAFF";
+      if (!isOwner && !isStaffOrAdmin) {
+        return apiError("ORDER_NOT_FOUND", "Order details not found. Please verify your order number and phone.", 404);
+      }
+    } else if (verifiedTokenPayload) {
       if (String(order._id) !== String(verifiedTokenPayload.orderId)) {
         return apiError("ORDER_NOT_FOUND", "Order details not found. Please verify your order number and phone.", 404);
       }

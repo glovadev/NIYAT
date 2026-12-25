@@ -371,7 +371,7 @@ export function AdminShell({ children }: AdminShellProps) {
       <div className="md:hidden bg-slate-950 border-b border-slate-800 px-4 py-3 flex items-center justify-between sticky top-0 z-40">
         <Link href="/admin" className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-lg bg-amber-400/10 border border-amber-400/20 p-1 flex items-center justify-center shrink-0">
-            <Image src="/logo.svg" alt="NIYAT" width={24} height={24} className="w-full h-full object-contain" />
+            <Image src="/logo.webp" alt="NIYAT" width={24} height={24} className="w-full h-full object-contain" />
           </div>
           <span className="font-serif font-bold text-lg tracking-wider text-white">
             NIYAT
@@ -403,7 +403,7 @@ export function AdminShell({ children }: AdminShellProps) {
             onClick={() => setMobileMenuOpen(false)}
           >
             <div className="w-10 h-10 rounded-xl bg-slate-900 border border-amber-400/30 p-1.5 flex items-center justify-center shadow-lg shadow-amber-500/10 group-hover:scale-105 transition-transform shrink-0">
-              <Image src="/logo.svg" alt="NIYAT" width={32} height={32} className="w-full h-full object-contain" />
+              <Image src="/logo.webp" alt="NIYAT" width={32} height={32} className="w-full h-full object-contain" />
             </div>
             <div>
               <div className="font-serif font-bold text-lg text-white tracking-wider flex items-center gap-2">

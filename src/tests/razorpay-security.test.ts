@@ -24,7 +24,7 @@ describe("Razorpay Security & Payment Verification Unit Tests", () => {
   const TEST_KEY_ID = "rzp_live_test_key_001";
   const TEST_KEY_SECRET = "rzp_live_test_secret_002";
   const TEST_WEBHOOK_SECRET = "rzp_live_webhook_secret_003";
-  const TEST_JWT_SECRET = serverEnv.JWT_SECRET || "test_jwt_secret_32chars_required!!";
+  const TEST_JWT_SECRET = "test_jwt_secret_32chars_required!!";
 
   let origOrderFindById: any;
   let origPaymentFindOne: any;
@@ -61,6 +61,7 @@ describe("Razorpay Security & Payment Verification Unit Tests", () => {
   beforeEach(() => {
     process.env = { ...originalEnv };
     (process.env as any).NODE_ENV = "test";
+    process.env.JWT_SECRET = TEST_JWT_SECRET;
     process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/niyat_test";
     (process.env as any).ENABLE_DEV_MOCK_PAYMENTS = "false";
     process.env.RAZORPAY_KEY_ID = TEST_KEY_ID;

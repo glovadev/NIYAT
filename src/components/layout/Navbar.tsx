@@ -72,10 +72,10 @@ export function Navbar() {
   const navLinks = [
     { label: "Home", href: "/" },
     { label: "The Collection", href: "/shop" },
-    { label: "Face Wash", href: "/categories/facial-cleanser" },
-    { label: "Moisturizers", href: "/categories/face-cream" },
-    { label: "Serums", href: "/categories/facial-serum" },
-    { label: "Sunscreen", href: "/categories/sun-protection" },
+    { label: "Face Wash", href: "/categories/face-wash" },
+    { label: "Moisturizers", href: "/categories/moisturizers" },
+    { label: "Serums", href: "/categories/serums" },
+    { label: "Sunscreen", href: "/categories/sunscreen" },
     { label: "Body Care", href: "/categories/body-care" },
   ];
 
@@ -97,7 +97,7 @@ export function Navbar() {
               <Link href="/" className="flex items-center gap-2.5 sm:gap-3 group select-none">
                 <div className="relative w-8 h-8 sm:w-10 sm:h-10 shrink-0 p-0.5 rounded-xl border border-[#D4AF37]/40 bg-gradient-to-b from-white to-[#FBF8F2] shadow-xs">
                   <Image
-                    src="/logo.svg"
+                    src="/logo.webp"
                     alt="NIYAT"
                     width={40}
                     height={40}
@@ -252,7 +252,7 @@ export function Navbar() {
                   <div className="flex items-center gap-2.5">
                     <div className="relative w-8 h-8 shrink-0">
                       <Image
-                        src="/logo.svg"
+                        src="/logo.webp"
                         alt="NIYAT"
                         width={32}
                         height={32}
@@ -329,9 +329,14 @@ export function Navbar() {
               </div>
 
               <div className="pt-6 border-t border-[#EAE5DC] text-xs text-[#172723]/70">
-                <p className="font-semibold text-[#153D32] mb-1">Customer Care</p>
-                <p>Mon - Sat: 9:00 AM - 7:00 PM</p>
-                <p className="mt-1">care@niyat.in | +91 98765 43210</p>
+                <p className="font-semibold text-[#153D32] mb-1">Customer Care — NIYAT Enterprise</p>
+                <p>Mon - Sat: 9:00 AM - 7:00 PM IST</p>
+                <p className="mt-1">
+                  <a href="tel:+917002345970" className="font-medium text-[#153D32] hover:underline">
+                    +91 70023 45970
+                  </a>{" "}
+                  • Goalpara, Assam 783101
+                </p>
               </div>
             </div>
           </div>

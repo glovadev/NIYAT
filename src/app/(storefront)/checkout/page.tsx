@@ -17,7 +17,9 @@ import {
   ChevronRight,
   ShoppingBag,
   Sparkles,
+  Lock,
 } from "lucide-react";
+import { AuthModal } from "@/components/auth/AuthModal";
 import { RazorpayPaymentModal } from "@/components/checkout/RazorpayPaymentModal";
 import { loadRazorpayScript, isRealRazorpayKey } from "@/lib/payments/razorpay";
 
@@ -50,7 +52,8 @@ async function safeJsonFetch(url: string, init?: RequestInit) {
 export default function CheckoutPage() {
   const router = useRouter();
   const { items, clearCart } = useCart();
-  const { user, profile } = useAuth();
+  const { user, profile, loading: authLoading } = useAuth();
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
 
   // Saved addresses
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
@@ -270,6 +273,13 @@ export default function CheckoutPage() {
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     setOrderError(null);
+
+    if (!user) {
+      setIsAuthModalOpen(true);
+      setOrderError("Please sign in to your account to place an order.");
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
@@ -470,6 +480,57 @@ export default function CheckoutPage() {
           </Link>
         </div>
       </div>
+    );
+  }
+
+  if (authLoading) {
+    return (
+      <div className="py-24 text-center">
+        <div className="w-8 h-8 border-3 border-niyat-gold border-t-niyat-emerald rounded-full animate-spin mx-auto mb-4" />
+        <p className="text-xs uppercase tracking-widest text-niyat-gold">
+          Preparing secure checkout...
+        </p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <>
+        <div className="py-16 sm:py-24 px-4">
+          <div className="max-w-md mx-auto bg-white rounded-3xl p-8 sm:p-10 border border-niyat-ivory-border shadow-md text-center space-y-5">
+            <div className="w-16 h-16 rounded-full bg-niyat-emerald/10 border border-niyat-gold/30 flex items-center justify-center mx-auto text-niyat-emerald">
+              <Lock className="w-7 h-7 text-niyat-gold" />
+            </div>
+            <div className="space-y-2">
+              <span className="text-[11px] uppercase tracking-widest text-niyat-gold font-semibold">
+                Member Checkout
+              </span>
+              <h1 className="font-serif text-3xl font-bold text-niyat-charcoal">
+                Sign In to Place Order
+              </h1>
+              <p className="text-xs sm:text-sm text-niyat-muted leading-relaxed">
+                Sign in or create your NIYAT account in seconds so your order confirmation and
+                live courier tracking are securely linked to your profile.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsAuthModalOpen(true)}
+              className="w-full py-3.5 px-6 rounded-full bg-niyat-emerald text-white text-xs sm:text-sm font-semibold uppercase tracking-wider hover:bg-niyat-emerald-dark transition-all shadow-md"
+            >
+              Sign In / Create Account
+            </button>
+            <Link
+              href="/shop"
+              className="inline-block text-xs text-niyat-muted hover:text-niyat-emerald transition-colors"
+            >
+              ← Return to Shopping
+            </Link>
+          </div>
+        </div>
+        <AuthModal isOpen={isAuthModalOpen} onClose={() => setIsAuthModalOpen(false)} />
+      </>
     );
   }
 

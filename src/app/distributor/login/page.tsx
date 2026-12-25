@@ -61,7 +61,7 @@ export default function DistributorLoginPage() {
           <Link href="/" className="inline-flex items-center gap-2 mb-4 group">
             <div className="w-12 h-12 rounded-2xl bg-slate-900 border border-amber-400/30 p-2 flex items-center justify-center shadow-lg shadow-amber-500/10 group-hover:scale-105 transition-transform">
               <Image
-                src="/logo.svg"
+                src="/logo.webp"
                 alt="NIYAT"
                 width={36}
                 height={36}

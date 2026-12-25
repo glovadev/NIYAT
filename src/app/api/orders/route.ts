@@ -3,7 +3,7 @@ import { connectToDatabase } from "@/lib/db/mongoose";
 import { getAuthenticatedUser } from "@/lib/auth/server";
 import { calculateCartQuote } from "@/lib/checkout/pricing";
 import { Order } from "@/models/Order";
-import { generateGuestOrderToken } from "@/lib/auth/guest-token";
+import { sendOrderConfirmationEmail } from "@/lib/notifications/order-emails";
 import { apiSuccess, apiError } from "@/lib/api/response";
 import { z } from "zod";
 
@@ -46,6 +46,14 @@ export async function POST(req: NextRequest) {
   try {
     await connectToDatabase();
     const auth = await getAuthenticatedUser(req);
+    if (!auth) {
+      return apiError(
+        "UNAUTHENTICATED",
+        "Please sign in to your NIYAT account before placing an order.",
+        401
+      );
+    }
+
     const body = await req.json();
 
     const parsed = createOrderSchema.safeParse(body);
@@ -70,7 +78,7 @@ export async function POST(req: NextRequest) {
     const quote = await calculateCartQuote(
       items,
       couponCode,
-      auth?.profile ? String(auth.profile._id) : undefined
+      String(auth.profile._id)
     );
 
     if (!quote.isEligibleForCheckout) {
@@ -82,7 +90,7 @@ export async function POST(req: NextRequest) {
     }
 
     const orderNumber = generateOrderNumber();
-    const effectiveEmail = customerEmail || auth?.profile.email;
+    const effectiveEmail = customerEmail || auth.profile.email;
 
     const initialPaymentStatus = paymentMethod === "COD" ? "PENDING" : "CREATED";
     const initialFulfilmentStatus =
@@ -90,7 +98,7 @@ export async function POST(req: NextRequest) {
 
     const order = await Order.create({
       orderNumber,
-      userId: auth?.profile ? auth.profile._id : undefined,
+      userId: auth.profile._id,
       customer: {
         name: shippingAddress.recipientName,
         email: effectiveEmail,
@@ -148,22 +156,16 @@ export async function POST(req: NextRequest) {
         {
           type: "FULFILMENT",
           to: initialFulfilmentStatus,
-          actorType: auth ? "CUSTOMER" : "SYSTEM",
-          actorId: auth ? String(auth.profile._id) : undefined,
+          actorType: "CUSTOMER",
+          actorId: String(auth.profile._id),
           reason: "Order created",
           at: new Date(),
         },
       ],
     });
 
-    // If guest checkout, create signed guest token
-    let guestOrderToken: string | undefined;
-    if (!auth) {
-      guestOrderToken = generateGuestOrderToken({
-        orderId: String(order._id),
-        orderNumber: order.orderNumber,
-        phone: shippingAddress.phone,
-      });
+    if (order.fulfilmentStatus === "CONFIRMED") {
+      await sendOrderConfirmationEmail(order);
     }
 
     return apiSuccess(
@@ -174,7 +176,6 @@ export async function POST(req: NextRequest) {
         paymentMethod: order.paymentMethod,
         paymentStatus: order.paymentStatus,
         fulfilmentStatus: order.fulfilmentStatus,
-        guestOrderToken,
       },
       undefined,
       201

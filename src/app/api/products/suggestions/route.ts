@@ -75,7 +75,7 @@ export async function GET(req: NextRequest) {
     const products: ProductSuggestionItem[] = rawProducts.map((p) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const cat = p.categoryId as any;
-      const primaryImg = p.images?.[0]?.url || "/logo.svg";
+      const primaryImg = p.images?.[0]?.url || "/logo.webp";
 
       return {
         id: String(p._id),

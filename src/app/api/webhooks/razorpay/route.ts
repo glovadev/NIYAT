@@ -5,6 +5,7 @@ import { Order } from "@/models/Order";
 import { Payment } from "@/models/Payment";
 import { Product } from "@/models/Product";
 import { Coupon } from "@/models/Coupon";
+import { sendOrderConfirmationEmail } from "@/lib/notifications/order-emails";
 import crypto from "crypto";
 import { serverEnv } from "@/lib/config/env";
 
@@ -297,6 +298,8 @@ export async function POST(req: NextRequest) {
 
           await order.save();
         }
+
+        await sendOrderConfirmationEmail(order);
       } else if (eventType === "payment.failed") {
         if (rzpOrderId) {
           const payment = await Payment.findOne({

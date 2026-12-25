@@ -8,6 +8,9 @@
 
 # next.js
 /.next/
+/.next-deploy/
+/.next-deploy-prev/
+/.next-deploy-next/
 /out/
 
 # production

@@ -801,7 +801,7 @@ export default function AdminBannersPage() {
                         }}
                         folder="hero_banners"
                         label="Select or Upload Desktop Image"
-                        aspectHint="Recommended: 1920x640 or 2100x700 (3:1 Panoramic format, Max 1 MB)"
+                        aspectHint="Recommended: 1920x640 or 2100x700 (3:1 Panoramic format, auto-optimized)"
                       />
                     </div>
 
@@ -835,7 +835,7 @@ export default function AdminBannersPage() {
                         }}
                         folder="hero_banners"
                         label="Select or Upload Mobile Image"
-                        aspectHint="Recommended: 1086x1448 or 1080x1920 (Portrait format, Max 1 MB)"
+                        aspectHint="Recommended: 1086x1448 or 1080x1920 (Portrait format, auto-optimized)"
                       />
 
                       {formMobileImageUrl && (

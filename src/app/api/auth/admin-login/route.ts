@@ -2,14 +2,31 @@ import { NextRequest } from "next/server";
 import jwt from "jsonwebtoken";
 import { connectToDatabase } from "@/lib/db/mongoose";
 import { UserProfile } from "@/models/UserProfile";
-import { serverEnv } from "@/lib/config/env";
+import { getJwtSecret } from "@/lib/config/env";
 import { apiSuccess, apiError } from "@/lib/api/response";
 import { verifyPassword } from "@/lib/auth/password";
+import { checkRateLimit, getTrustedClientIp } from "@/lib/security/rate-limiter";
 
 export const dynamic = "force-dynamic";
 
+const ADMIN_LOGIN_LIMIT = 5;
+const ADMIN_LOGIN_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+
 export async function POST(req: NextRequest) {
   try {
+    // 1. Brute-force protection: IP-level rate limit (5 attempts / 15 min)
+    const clientIp = getTrustedClientIp(req);
+    const ipLimit = checkRateLimit(`admin_login_ip_${clientIp}`, ADMIN_LOGIN_LIMIT, ADMIN_LOGIN_WINDOW_MS);
+    if (!ipLimit.success) {
+      const resp = apiError(
+        "RATE_LIMITED",
+        "Too many administrator login attempts. Please wait 15 minutes before trying again.",
+        429
+      );
+      resp.headers.set("Retry-After", String(ipLimit.resetSeconds));
+      return resp;
+    }
+
     const body = await req.json();
     const email = (body?.email || "").trim().toLowerCase();
     const password = (body?.password || "").trim();
@@ -18,10 +35,34 @@ export async function POST(req: NextRequest) {
       return apiError("VALIDATION_ERROR", "Email and password are required", 400);
     }
 
-    // Require valid, non-empty ADMIN_PASSWORD environment variable (FAIL SECURE)
+    // Per-account rate limit (5 attempts / 15 min)
+    const emailLimit = checkRateLimit(`admin_login_email_${email}`, ADMIN_LOGIN_LIMIT, ADMIN_LOGIN_WINDOW_MS);
+    if (!emailLimit.success) {
+      const resp = apiError(
+        "RATE_LIMITED",
+        "Too many login attempts for this account. Please wait 15 minutes before trying again.",
+        429
+      );
+      resp.headers.set("Retry-After", String(emailLimit.resetSeconds));
+      return resp;
+    }
+
+    // 2. Require valid, non-empty ADMIN_PASSWORD & production JWT_SECRET (FAIL SECURE)
     const configuredMasterPassword = process.env.ADMIN_PASSWORD?.trim();
     if (!configuredMasterPassword) {
       console.error("[Security] Administrator login attempted but ADMIN_PASSWORD environment variable is missing or empty");
+      return apiError(
+        "AUTH_UNAVAILABLE",
+        "Administrator authentication is currently unavailable.",
+        500
+      );
+    }
+
+    let jwtSecret: string;
+    try {
+      jwtSecret = getJwtSecret();
+    } catch (secretErr) {
+      console.error("[Security] Administrator login aborted due to invalid JWT_SECRET:", secretErr);
       return apiError(
         "AUTH_UNAVAILABLE",
         "Administrator authentication is currently unavailable.",
@@ -103,7 +144,7 @@ export async function POST(req: NextRequest) {
         name: profile.name,
         role: profile.role,
       },
-      serverEnv.JWT_SECRET,
+      jwtSecret,
       { expiresIn: "7d" }
     );
 

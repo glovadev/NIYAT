@@ -32,6 +32,7 @@ import { POST as trackSyncRoute } from "../app/api/admin/orders/[orderId]/shipme
 import { PATCH as orderStatusRoute } from "../app/api/admin/orders/[orderId]/status/route";
 import { POST as logisticsWebhookPost } from "../app/api/webhooks/logistics/route";
 import { GET as customerTrackRoute } from "../app/api/orders/track/route";
+import { POST as createCustomerOrderRoute } from "../app/api/orders/route";
 
 describe("NIYAT Complete Shiprocket Logistics & Null-Shipment Fix (20-Scenario Suite)", () => {
   const originalEnv = { ...process.env };
@@ -344,6 +345,12 @@ describe("NIYAT Complete Shiprocket Logistics & Null-Shipment Fix (20-Scenario S
     UserProfile.findById = (async (id: any) => {
       if (id === "admin_user_1") {
         return { _id: "admin_user_1", email: "admin@niyat.in", name: "Admin", role: "ADMIN", status: "ACTIVE" };
+      }
+      if (id === "cust_user_1") {
+        return { _id: "cust_user_1", email: "riya@niyat.in", name: "Riya Verma", role: "CUSTOMER", status: "ACTIVE" };
+      }
+      if (id === "cust_user_2") {
+        return { _id: "cust_user_2", email: "other@niyat.in", name: "Other User", role: "CUSTOMER", status: "ACTIVE" };
       }
       return null;
     }) as any;
@@ -859,5 +866,57 @@ describe("NIYAT Complete Shiprocket Logistics & Null-Shipment Fix (20-Scenario S
     inMemoryOrder.shipment.lastSyncedAt = new Date(Date.now() - 60 * 60 * 1000);
     const recoverySynced = await syncActiveShipmentsMissingWebhooks();
     assert.strictEqual(recoverySynced.length, 1);
+  });
+
+  test("21. Requires logged-in customer to place order (401 on guest) and allows 1-click authenticated tracking by owner only", async () => {
+    // 1. Unauthenticated order creation is rejected with 401
+    const unauthOrderReq = new NextRequest("http://localhost:3000/api/orders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        items: [{ productId: "507f1f77bcf86cd799439011", quantity: 1 }],
+        shippingAddress: {
+          recipientName: "Riya Verma",
+          phone: "9876501234",
+          addressLine1: "14 MG Road, Luxury Enclave",
+          city: "Guwahati",
+          state: "Assam",
+          postalCode: "781001",
+          country: "IN",
+        },
+        paymentMethod: "COD",
+      }),
+    });
+    const unauthOrderRes = await createCustomerOrderRoute(unauthOrderReq);
+    assert.strictEqual(unauthOrderRes.status, 401);
+
+    // 2. Logged-in customer who owns the order can track directly without re-entering phone
+    inMemoryOrder = makeOrder({
+      userId: "cust_user_1",
+      shipment: {
+        ...createDefaultShipment(),
+        shiprocketOrderId: 9101,
+        awbCode: "AWB_MEMBER_01",
+        courierName: "Delhivery Surface",
+        shipmentState: "AWB_ASSIGNED",
+      },
+    });
+
+    const ownerTrackReq = new NextRequest(
+      `http://localhost:3000/api/orders/track?orderNumber=${inMemoryOrder.orderNumber}`,
+      { headers: { authorization: `Bearer ${makeToken("cust_user_1")}` } }
+    );
+    const ownerTrackRes = await customerTrackRoute(ownerTrackReq);
+    assert.strictEqual(ownerTrackRes.status, 200);
+    const ownerJson = await ownerTrackRes.json();
+    assert.strictEqual(ownerJson.data.shipment.awbCode, "AWB_MEMBER_01");
+
+    // 3. A different logged-in customer cannot track someone else's order (404)
+    const otherTrackReq = new NextRequest(
+      `http://localhost:3000/api/orders/track?orderNumber=${inMemoryOrder.orderNumber}`,
+      { headers: { authorization: `Bearer ${makeToken("cust_user_2")}` } }
+    );
+    const otherTrackRes = await customerTrackRoute(otherTrackReq);
+    assert.strictEqual(otherTrackRes.status, 404);
   });
 });
