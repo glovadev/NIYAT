@@ -100,7 +100,7 @@ export function isEmailConfigured(): boolean {
 }
 
 function resolveFromHeader(): string {
-  const configured = process.env.EMAIL_FROM?.trim();
+  const configured = process.env.EMAIL_FROM?.trim() || process.env.EMAIL_FROM_ADDRESS?.trim();
   if (configured) return sanitizeHeaderValue(configured);
   const smtpUser = process.env.SMTP_USER?.trim();
   if (smtpUser && smtpUser.includes("@")) {

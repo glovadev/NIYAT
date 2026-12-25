@@ -82,7 +82,9 @@ export async function verifyIdToken(token: string): Promise<DecodedIdToken | nul
       }
     }
   } catch (err: unknown) {
-    // If Admin SDK explicitly rejects token (bad signature, expired, wrong project, revoked), fail closed
+    const code = (err as { code?: string })?.code || "verify_failed";
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[FirebaseAuth] verifyIdToken rejected token (${code}): ${msg}`);
   }
 
   // STRICT SECURITY: Fail closed. Never use unverified decoding or generic tokeninfo.
@@ -110,12 +112,20 @@ export async function createSessionCookie(
     if (decoded && decoded.uid) {
       const jwt = (await import("jsonwebtoken")).default;
       return jwt.sign(
-        { uid: decoded.uid, email: decoded.email, name: decoded.name },
+        {
+          uid: decoded.uid,
+          email: decoded.email,
+          email_verified: decoded.email_verified === true,
+          name: decoded.name,
+        },
         serverEnv.JWT_SECRET,
         { expiresIn: "5d" }
       );
     }
-  } catch (_) {}
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[FirebaseAuth] createSessionCookie JWT fallback unavailable: ${msg}`);
+  }
   return null;
 }
 
@@ -163,5 +173,6 @@ export async function verifySessionCookie(
     } catch (_) {}
   }
 
-  return null;
+  // 3. Cryptographic RS256 Firebase ID token verification (when __session stores a verified ID token)
+  return await verifyIdToken(cookie);
 }

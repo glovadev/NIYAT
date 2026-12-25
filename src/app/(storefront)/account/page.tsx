@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useAuth } from "@/lib/auth/auth-context";
+import { customerRawFetch } from "@/lib/api/customer-client";
 import { AuthModal } from "@/components/auth/AuthModal";
 import { formatPaise } from "@/lib/utils";
 import {
@@ -36,7 +37,7 @@ export default function AccountPage() {
       setPhone(profile.phone || "");
 
       // Fetch recent orders
-      fetch("/api/me/orders?limit=3")
+      customerRawFetch("/api/me/orders?limit=3")
         .then((res) => res.json())
         .then((data) => {
           if (data.success && data.data?.items) {
@@ -46,7 +47,7 @@ export default function AccountPage() {
         .catch(() => {});
 
       // Fetch address count
-      fetch("/api/me/addresses")
+      customerRawFetch("/api/me/addresses")
         .then((res) => res.json())
         .then((data) => {
           if (data.success && data.data?.items) {
@@ -61,7 +62,7 @@ export default function AccountPage() {
     e.preventDefault();
     setIsSaving(true);
     try {
-      const res = await fetch("/api/me", {
+      const res = await customerRawFetch("/api/me", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: name.trim(), phone: phone.trim() }),

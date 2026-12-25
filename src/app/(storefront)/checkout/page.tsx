@@ -22,6 +22,7 @@ import {
 import { AuthModal } from "@/components/auth/AuthModal";
 import { RazorpayPaymentModal } from "@/components/checkout/RazorpayPaymentModal";
 import { loadRazorpayScript, isRealRazorpayKey } from "@/lib/payments/razorpay";
+import { customerRawFetch } from "@/lib/api/customer-client";
 
 interface SavedAddress {
   id: string;
@@ -37,14 +38,14 @@ interface SavedAddress {
 }
 
 async function safeJsonFetch(url: string, init?: RequestInit) {
-  const res = await fetch(url, init);
+  const res = await customerRawFetch(url, init);
   const text = await res.text();
   try {
     const data = JSON.parse(text);
     return { ok: res.ok, status: res.status, data };
   } catch {
     throw new Error(
-      `Server returned an error (${res.status}). If the issue persists, please redeploy on Vercel to ensure the latest API handlers are active.`
+      `Server returned an error (${res.status}). Please refresh the page and try again.`
     );
   }
 }
@@ -100,7 +101,7 @@ export default function CheckoutPage() {
       if (user.email) setEmail(user.email);
       if (profile?.phone) setPhone(profile.phone);
 
-      fetch("/api/me/addresses")
+      customerRawFetch("/api/me/addresses")
         .then((res) => res.json())
         .then((data) => {
           if (data.success && data.data?.items && data.data.items.length > 0) {

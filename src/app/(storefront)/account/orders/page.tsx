@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useAuth } from "@/lib/auth/auth-context";
+import { customerRawFetch } from "@/lib/api/customer-client";
 import { formatPaise } from "@/lib/utils";
 import {
   Package,
@@ -43,7 +44,7 @@ export default function CustomerOrdersPage() {
 
   const fetchOrders = () => {
     setLoading(true);
-    fetch("/api/me/orders")
+    customerRawFetch("/api/me/orders")
       .then((res) => res.json())
       .then((data) => {
         if (data.success && data.data?.items) {
@@ -67,7 +68,7 @@ export default function CustomerOrdersPage() {
 
     setCancellingId(cancelModalOrder.id);
     try {
-      const res = await fetch(`/api/me/orders/${cancelModalOrder.id}/cancel-request`, {
+      const res = await customerRawFetch(`/api/me/orders/${cancelModalOrder.id}/cancel-request`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ reason: cancelReason }),

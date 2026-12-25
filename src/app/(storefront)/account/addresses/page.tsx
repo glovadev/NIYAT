@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useAuth } from "@/lib/auth/auth-context";
+import { customerRawFetch } from "@/lib/api/customer-client";
 import {
   MapPin,
   ChevronRight,
@@ -50,7 +51,7 @@ export default function CustomerAddressesPage() {
 
   const fetchAddresses = () => {
     setLoading(true);
-    fetch("/api/me/addresses")
+    customerRawFetch("/api/me/addresses")
       .then((res) => res.json())
       .then((data) => {
         if (data.success && data.data?.items) {
@@ -121,7 +122,7 @@ export default function CustomerAddressesPage() {
         : "/api/me/addresses";
       const method = editingAddress ? "PATCH" : "POST";
 
-      const res = await fetch(url, {
+      const res = await customerRawFetch(url, {
         method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -146,7 +147,7 @@ export default function CustomerAddressesPage() {
     if (!confirm("Are you sure you want to remove this delivery address?")) return;
 
     try {
-      const res = await fetch(`/api/me/addresses/${id}`, { method: "DELETE" });
+      const res = await customerRawFetch(`/api/me/addresses/${id}`, { method: "DELETE" });
       const data = await res.json();
       if (data.success) {
         fetchAddresses();

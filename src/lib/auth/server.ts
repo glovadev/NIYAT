@@ -71,39 +71,42 @@ export async function getAuthenticatedUser(
       }
     }
 
-    // 3. Fall back to __session or __distributor_session cookie
-    let rawCookieToken: string | undefined;
+    // 3. Fall back to __session or __distributor_session cookies (check both independently so a stale cookie never shadows a valid one)
+    const cookieCandidates: string[] = [];
     if (!decoded) {
+      let primarySession: string | undefined;
+      let distributorSession: string | undefined;
       if (req) {
-        rawCookieToken =
-          req.cookies?.get("__distributor_session")?.value ||
-          req.cookies?.get("__session")?.value;
+        primarySession = req.cookies?.get("__session")?.value;
+        distributorSession = req.cookies?.get("__distributor_session")?.value;
       } else {
         const cookieStore = await cookies();
-        rawCookieToken =
-          cookieStore.get("__distributor_session")?.value ||
-          cookieStore.get("__session")?.value;
+        primarySession = cookieStore.get("__session")?.value;
+        distributorSession = cookieStore.get("__distributor_session")?.value;
       }
 
-      if (rawCookieToken) {
-        decoded = await verifySessionCookie(rawCookieToken);
-        // Fallback strictly for local development if sessionCookie contains the idToken
-        if (!decoded && process.env.NODE_ENV === "development") {
-          decoded = await verifyIdToken(rawCookieToken);
+      if (primarySession) cookieCandidates.push(primarySession);
+      if (distributorSession && distributorSession !== primarySession) {
+        cookieCandidates.push(distributorSession);
+      }
+
+      for (const cookieVal of cookieCandidates) {
+        decoded = await verifySessionCookie(cookieVal);
+        if (!decoded) {
+          decoded = await verifyIdToken(cookieVal);
         }
+        if (decoded) break;
       }
     }
 
-    // 4. Fallback to custom JWT session token (used for distributor portal authentication)
+    // 4. Fallback to custom JWT session token (used for admin & distributor portal authentication)
     if (!decoded) {
       const candidateTokens: string[] = [];
       const bearer = req?.headers.get("authorization");
       if (bearer && bearer.startsWith("Bearer ")) {
         candidateTokens.push(bearer.substring(7).trim());
       }
-      if (rawCookieToken) {
-        candidateTokens.push(rawCookieToken);
-      }
+      candidateTokens.push(...cookieCandidates);
 
       for (const tokenCandidate of candidateTokens) {
         if (!tokenCandidate) continue;

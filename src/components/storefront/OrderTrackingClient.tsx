@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@/lib/auth/auth-context";
+import { customerRawFetch } from "@/lib/api/customer-client";
 import {
   Search,
   Package,
@@ -149,7 +150,7 @@ export default function OrderTrackingClient() {
         qs.set("phone", targetPhone.trim());
       }
 
-      const res = await fetch(`/api/orders/track?${qs.toString()}`);
+      const res = await customerRawFetch(`/api/orders/track?${qs.toString()}`);
       const data = await res.json();
 
       if (!res.ok || !data.success) {
@@ -178,7 +179,7 @@ export default function OrderTrackingClient() {
       setRecentOrders([]);
       return;
     }
-    fetch("/api/me/orders?limit=5")
+    customerRawFetch("/api/me/orders?limit=5")
       .then((res) => res.json())
       .then((data) => {
         if (data?.success && Array.isArray(data.data?.items)) {

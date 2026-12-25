@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
 import { useAuth } from "@/lib/auth/auth-context";
+import { customerRawFetch } from "@/lib/api/customer-client";
 
 interface WishlistContextType {
   wishlistIds: string[];
@@ -81,7 +82,7 @@ export function WishlistProvider({ children }: { children: React.ReactNode }) {
 
       if (user) {
         try {
-          await fetch("/api/me/wishlist", {
+          await customerRawFetch("/api/me/wishlist", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ productId }),
@@ -105,7 +106,7 @@ export function WishlistProvider({ children }: { children: React.ReactNode }) {
 
       if (user) {
         try {
-          await fetch(`/api/me/wishlist/${productId}`, {
+          await customerRawFetch(`/api/me/wishlist/${productId}`, {
             method: "DELETE",
           });
           refreshProfile();

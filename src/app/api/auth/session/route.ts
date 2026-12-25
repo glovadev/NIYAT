@@ -63,16 +63,15 @@ export async function POST(req: NextRequest) {
       return apiError("FORBIDDEN", "Your account is disabled. Please contact support.", 403);
     }
 
-    // Create secure session cookie for 5 days
+    // Create secure session cookie (5 days when signed session cookie is available, 1 hour when storing verified RS256 ID token)
+    let sessionMaxAgeSec = 60 * 60 * 24 * 5;
     let sessionCookie = await createSessionCookie(idToken);
     if (!sessionCookie) {
-      if (process.env.NODE_ENV === "development") {
-        // Only in local development: fallback to verified idToken
-        sessionCookie = idToken;
-      } else {
-        // Production: fail closed to prevent insecure session establishment
-        return apiError("UNAUTHENTICATED", "Failed to establish cryptographically secure session", 401);
-      }
+      // idToken was already cryptographically verified via Firebase Admin SDK above;
+      // use it directly as an HttpOnly 1-hour cookie so customer SSR & checkout remain functional
+      // even when neither FIREBASE_PRIVATE_KEY nor JWT_SECRET is available for 5-day cookie minting.
+      sessionCookie = idToken;
+      sessionMaxAgeSec = 60 * 60;
     }
 
     const response = apiSuccess({
@@ -96,7 +95,7 @@ export async function POST(req: NextRequest) {
     response.cookies.set({
       name: "__session",
       value: sessionCookie,
-      maxAge: 60 * 60 * 24 * 5, // 5 days in seconds
+      maxAge: sessionMaxAgeSec,
       httpOnly: true,
       secure: isHttps,
       path: "/",

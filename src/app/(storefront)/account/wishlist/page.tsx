@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useAuth } from "@/lib/auth/auth-context";
+import { customerRawFetch } from "@/lib/api/customer-client";
 import { useCart } from "@/lib/cart/cart-context";
 import { formatPaise } from "@/lib/utils";
 import {
@@ -39,7 +40,7 @@ export default function CustomerWishlistPage() {
 
   const fetchWishlist = () => {
     setLoading(true);
-    fetch("/api/me/wishlist")
+    customerRawFetch("/api/me/wishlist")
       .then((res) => res.json())
       .then((data) => {
         if (data.success && data.data?.items) {
